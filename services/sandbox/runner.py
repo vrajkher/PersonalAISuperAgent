@@ -1,5 +1,6 @@
 """Single-use offline Linux worker. Never invoke this on the host."""
 import base64
+
 import io
 import json
 import os
@@ -7,6 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import zipfile
+
+sys.path.insert(0, '/')
+from changes import capture, changes
 
 def check_limits():
     def limit(name):
@@ -29,10 +33,16 @@ if request['project']:
             if path.is_absolute() or '..' in path.parts:
                 raise ValueError('Unsafe path')
         archive.extractall()
+before = capture()
 with open('.console', 'wb+') as out:
-    result = subprocess.run(['/bin/bash','-e','-o','pipefail','-c',request['script']],
+    command = request['script'] + '\n'
+    result = subprocess.run(['/bin/bash','-e','-o','pipefail','-c',command],
                             stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                            env={'HOME':'/work','TMPDIR':'/work','PATH':'/usr/local/bin:/usr/bin:/bin'},timeout=120)
+                            env={'HOME':'/work','TMPDIR':'/work','PATH':'/usr/local/bin:/usr/bin:/bin'},timeout=75)
+    if result.returncode == 0:
+        result = subprocess.run(['/bin/bash','-e','-o','pipefail','-c',request['tests']],
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                env={'HOME':'/work','TMPDIR':'/work','PATH':'/usr/local/bin:/usr/bin:/bin'},timeout=45)
     out.seek(max(0,out.tell()-28000))
     output=out.read().decode('utf-8','replace')
 buf=io.BytesIO()
@@ -45,4 +55,4 @@ with zipfile.ZipFile(buf, 'w',zipfile.ZIP_DEFLATED) as archive:
         if total>4500000 or len(archive.filelist)>=2000:
             raise ValueError('Output too large')
         archive.write(path)
-print(json.dumps(dict(exit=result.returncode,output=output,zip=base64.b64encode(buf.getvalue()).decode() if archive.filelist else '')))
+print(json.dumps(dict(diff=changes(before,capture()),exit=result.returncode,output=output,zip=base64.b64encode(buf.getvalue()).decode() if archive.filelist else '')))

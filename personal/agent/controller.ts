@@ -255,20 +255,25 @@ export class Run {
       const script = await this.structured(
         'script-' + round,
         'code',
-        'Produce JSON {"script":"..."} with a complete offline bash script in a fresh Linux directory. Python 3 and Node 24 are installed. ' +
+        'Produce JSON {"script":"...","tests":"..."} with a complete offline bash implementation and a separate nonempty bash test script executed in a new shell in a fresh Linux directory. Python 3 and Node 24 are installed. ' +
           (project ? 'The uploaded project is extracted in the current directory. ' : '') +
-          'Create the requested files and run meaningful tests. Fail with nonzero exit on any problem. Print evidence. No external effects. Request and previous console results: ' +
+          'Create the requested files. The tests must execute meaningful assertions and print results. Fail with nonzero exit on any problem. Print evidence. No external effects. Request and previous console results: ' +
           context +
           feedback,
-        z.object({ script: z.string().trim().min(1).max(24000) }),
+        z.object({ script: z.string().trim().min(1).max(24000),tests:z.string().trim().min(1).max(12000) }),
       )
-      const text = await this.step('test-' + round, 'terminal', script.script, async (signal) => {
+      const text = await this.step('test-' + round, 'terminal', JSON.stringify(script), async (signal) => {
         const result = await sandbox(
           script.script,
           project ? Buffer.from(project.data).toString('base64') : '',
-          signal,
+          signal,script.tests,
         )
         signal.throwIfAborted()
+        if(!result.exit && result.zip && result.output.trim()){
+          artifact(app,q.id,'Changes-'+q.id.slice(0,8)+'.diff',Buffer.from(result.diff),result.diff)
+          const evidence=script.tests+'\n'+result.output
+          artifact(app,q.id,'Tests-'+q.id.slice(0,8)+'.txt',Buffer.from(evidence),evidence)
+        }
         if (!result.exit && result.zip)
           artifact(
             app,
@@ -277,7 +282,7 @@ export class Run {
             Buffer.from(result.zip, 'base64'),
             'Generated project',
           )
-        return JSON.stringify({ command: script.script, exit: result.exit, output: result.output })
+        return JSON.stringify({ command: script.script,tests:script.tests, exit: result.exit||(!result.zip?1:0), output: result.output })
       })
       const result = JSON.parse(text)
       if (result.exit === 0 && result.output.trim()) return text

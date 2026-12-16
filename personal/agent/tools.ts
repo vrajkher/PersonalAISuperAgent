@@ -25,7 +25,7 @@ export async function sandboxReady() {
     const info = JSON.parse(
       (await promisify(execFile)('docker', ['info', '--format', '{{json .}}'], { env, timeout: 6000 })).stdout,
     )
-    await promisify(execFile)('docker', ['image', 'inspect', 'raj-sandbox:2'], { env, timeout: 6000 })
+    await promisify(execFile)('docker', ['image', 'inspect', 'raj-sandbox:3'], { env, timeout: 6000 })
     return !!(
       info.SecurityOptions?.includes('name=rootless') &&
       info.CgroupVersion === '2' &&
@@ -66,7 +66,7 @@ const spawnLimited = (
     child.stdin.end(input)
   })
 
-export async function sandbox(script: string, project: string, stop: AbortSignal) {
+export async function sandbox(script: string, project: string, stop: AbortSignal,tests='exit 1') {
   if (!(await sandboxReady()))
     throw Error('Sandbox unavailable. Rootless Docker with enforced cgroup v2 limits required.')
   const name = 'raj-' + randomUUID()
@@ -93,19 +93,19 @@ export async function sandbox(script: string, project: string, stop: AbortSignal
     '/work:rw,nosuid,nodev,size=1g,uid=10001,gid=10001',
     '-w',
     '/work',
-    'raj-sandbox:2',
+    'raj-sandbox:3',
   ]
   const env = dockerEnv()
   try {
     const result = await spawnLimited(
       'docker',
       args,
-      JSON.stringify({ script, project }),
+      JSON.stringify({ script, project,tests }),
       AbortSignal.any([stop, AbortSignal.timeout(125000)]),
       env,
     )
     return z
-      .object({ exit: z.number(), output: z.string().max(32000), zip: z.string().max(7000000) })
+      .object({ diff:z.string().max(140000),exit: z.number(), output: z.string().max(32000), zip: z.string().max(7000000) })
       .parse(JSON.parse(result))
   } finally {
     await promisify(execFile)('docker', ['rm', '-f', name], { env, timeout: 6000 }).catch(() => {})
