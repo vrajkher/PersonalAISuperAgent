@@ -1,3 +1,4 @@
+import {Control,GoogleFields} from './control.tsx'
 import './style.css'
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -15,8 +16,8 @@ const pages = [
   'Activity',
   'Usage',
   'Settings',
-  'Workers',
-  'Projects',
+  'Mission Control',
+  'Projects','Integrations','Backup & Recovery','Task Planner','Coding Workspace',
 ]
 const names = [
   'ચેટ',
@@ -30,9 +31,9 @@ const names = [
   'વપરાશ',
   'સેટિંગ્સ',
   'વર્કર્સ',
-  'પ્રોજેક્ટ',
+  'પ્રોજેક્ટ','જોડાણો','બેકઅપ અને રિકવરી','કામનો પ્લાન','કોડિંગ',
 ]
-const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙', '◈', '▧']
+const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙', '◈', '▧','↔','⟳','☰','⌘']
 const date = (s: string) =>
   new Date(s).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
 const button = (s: string, fn: () => void) => (
@@ -225,7 +226,13 @@ function App() {
       )}
       <details className="tools">
         <summary>{l('Project, privacy and tools', 'પ્રોજેક્ટ, ગોપનીયતા અને સાધનો')}</summary>
-        <input name="project" maxLength={100} placeholder={l('Project name', 'પ્રોજેક્ટનું નામ')} />
+        <select name="priority" aria-label="Priority"><option value="normal">{l('Normal priority','સામાન્ય')}</option><option value="high">{l('High priority','અગ્રતા')}</option><option value="low">{l('Low priority','ઓછી અગ્રતા')}</option></select>
+        {integrations.google.email&&<>
+          <GoogleFields l={l}/>
+          <small>{l('Selected Google data goes to DeepSeek. For an upload request, select XLSX and enter a folder ID.','પસંદ કરેલી માહિતી DeepSeekને મોકલાશે. અપલોડ માટે XLSX પસંદ કરી ફોલ્ડર ID આપો.')}</small>
+          <input name="driveFolder" placeholder="Drive folder ID · optional"/>
+        </>}
+        <input name="project"  maxLength={100} placeholder={l('Project name', 'પ્રોજેક્ટનું નામ')} />
         <label>
           <input type="checkbox" name="private" />
           {l(
@@ -254,6 +261,9 @@ function App() {
   )
   const flags = (b: R) => ({
     ...b,
+    google:b.service?{service:b.service,query:b.query,email:integrations.google.email}:undefined,
+    driveAccount:b.driveFolder?integrations.google.email:undefined,
+    driveFolder:b.driveFolder||undefined,
     file: b.file || undefined,
     skill: b.skill || undefined,
     spreadsheet: !!b.spreadsheet,
@@ -322,6 +332,7 @@ function App() {
             </p>
           )}
           {page !== 0 && <h1>{nav[page]}</h1>}
+          {page>=12&&<Control key={page} page={page} data={data} l={l} send={send} open={open}/>}
           {page === 0 && (
             <>
               {!messages.length ? (
@@ -586,8 +597,9 @@ function App() {
                 <select name="repeat">
                   <option>once</option>
                   <option>daily</option>
-                  <option>weekly</option>
+                  <option>weekly</option><option>custom</option>
                 </select>
+                <label>Custom interval · days <input type="number" min="1" max="365" name="everyDays" defaultValue="2"/></label>
                 <label>
                   <input type="checkbox" name="proactive" />
                   Apply proactive mode instead of running directly
@@ -639,6 +651,11 @@ function App() {
                 )}
                 {button(l('Emergency stop', 'બધું રોકો'), () => send('system/emergency-stop', {}))}
               </div>
+              <div className="line">
+              {button(l('Task Planner','કામનો પ્લાન'),()=>open(14))}
+              {button(config.paused?l('Resume','ચાલુ કરો'):l('Pause queue','નવા કામ રોકો'),()=>send('settings',{...config,paused:!config.paused}))}
+              </div>
+              {data.leases.map((r:R)=><p key={r.id}>{r.id.slice(0,8)} · {l('Heartbeat','છેલ્લી સ્થિતિ')} {date(new Date(r.heartbeat).toISOString())}</p>)}
               {details.length > 0 && (
                 <>
                   <h2>Step results</h2>
@@ -730,7 +747,7 @@ function App() {
               <p>Configure server secrets in the private environment and restart.</p>
               {Object.entries(integrations).map(([k, v]) => (
                 <p key={k}>
-                  {k} {badges(v ? 'configured' : 'off')}
+                  {k} {badges((k==='google'?integrations.google.email:v) ? 'configured' : 'off')}
                 </p>
               ))}
               <form

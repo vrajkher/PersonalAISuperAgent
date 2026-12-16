@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
             page.locator("nav button").nth(2).click()
             page.locator("input[type=file]").set_input_files(dict(name="example.csv", mimeType="text/csv", buffer=b"amount\n0.1\n0.2"))
             page.locator("select[name=file] option").nth(1).wait_for(state="attached")
-            for n in range(12):
+            for n in range(16):
                 page.locator("nav button").nth(n).click()
                 page.set_viewport_size({"width": 390,"height": 844})
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), n

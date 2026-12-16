@@ -51,6 +51,7 @@ function state() {
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
+    notificationsEnabled:env.TELEGRAM_NOTIFICATIONS==='1',
     notifications:app.all('select * from notification order by rowid desc limit 50'),
     backups:app.all('select * from backup_log order by rowid desc limit 30'),
     backupConfig:{enabled:!!env.RAJ_BACKUP_KEY_FILE,drive:app.one("select value from personal_kv where id='backup.drive'")?.value},
