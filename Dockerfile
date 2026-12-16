@@ -10,7 +10,7 @@ RUN --mount=type=bind,target=/project --mount=type=secret,id=ca set -eu; \
     scripts/install-harness; \
     rm -rf /root/.npm; \
     apt-get update; \
-    apt-get install -y --no-install-recommends python3-venv tesseract-ocr-eng tesseract-ocr-guj tesseract-ocr fonts-noto-core libpango-1.0-0 libpangoft2-1.0-0 ca-certificates chromium; \
+    apt-get install -y --no-install-recommends python3-venv gnupg tesseract-ocr-eng tesseract-ocr-guj tesseract-ocr fonts-noto-core libpango-1.0-0 libpangoft2-1.0-0 ca-certificates chromium; \
     rm -rf /var/lib/apt/lists/*; \
     python3 -m venv .venv; \
     .venv/bin/pip install --no-cache-dir -r services/documents/requirements.txt -r services/browser/requirements.txt; \

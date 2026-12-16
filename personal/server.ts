@@ -1,3 +1,4 @@
+import {snapshot} from './operations.ts'
 import {connect,complete,googleStatus,disconnect,requestGoogle,deliver,source,readGoogle} from './google.ts'
 import { binary } from './agent/harness.ts'
 import { sandboxReady } from './agent/tools.ts'
@@ -50,6 +51,9 @@ function state() {
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
+    notifications:app.all('select * from notification order by rowid desc limit 50'),
+    backups:app.all('select * from backup_log order by rowid desc limit 30'),
+    backupConfig:{enabled:!!env.RAJ_BACKUP_KEY_FILE,drive:app.one("select value from personal_kv where id='backup.drive'")?.value},
     integrations: { ...integrations, sandbox,google:googleStatus(app) },
     plans:app.all('select * from agent_plan where task in (select id from personal_task order by rowid desc limit 50) order by rowid desc'),
     leases:app.all('select * from agent_lease'),
@@ -101,6 +105,16 @@ async function action(route: string, b: any) {
     case 'integrations/google/disconnect': disconnect(app);break
     case 'integrations/google/read': return {text:await readGoogle(app,source.parse(b),AbortSignal.timeout(90000))}
     case 'integrations/google/action':return {id:requestGoogle(app,b)}
+    case 'backups/run':
+      if(!env.RAJ_BACKUP_KEY_FILE)throw Error('Unsupported backup configuration')
+      void snapshot(app,true).catch(()=>app.log('backup.failed'))
+      break
+    case 'backups/drive':{
+      if(b.disable){app.run("delete from personal_kv where id='backup.drive'");break}
+      const email=googleStatus(app).email
+      if(!email)throw Error('Google unavailable')
+      return {id:app.approval('backup-drive',{email,folder:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).parse(b.folder),policy:'Upload every verified encrypted backup including manual snapshots until disabled'})}
+    }
     case 'chat':
       if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
       return { id: app.submit(task.parse(b)) }
@@ -427,3 +441,5 @@ setInterval(() => {
     app.log('queue.error')
   }
 }, 750)
+
+setInterval(()=>void snapshot(app).catch(()=>app.log('backup.failed')),60000)

@@ -34,4 +34,17 @@ with tempfile.TemporaryDirectory(dir=target.parent) as folder:
             if conn.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise SystemExit("Invalid database")
             conn.execute("SELECT id FROM personal_task LIMIT 1")
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            # A restored archive must never replay pending external effects.
+            if "personal_approval" in tables:
+                conn.execute("UPDATE personal_approval SET status='expired' WHERE status IN ('pending','approved')")
+                conn.execute("UPDATE personal_approval SET status='unknown' WHERE status='sending'")
+                conn.execute("UPDATE personal_task SET delivery='unknown' WHERE delivery IN ('pending','sending')")
+                conn.execute("UPDATE personal_schedule SET enabled=0")
+                conn.execute("DELETE FROM personal_kv WHERE id='backup.drive'")
+                conn.execute("INSERT INTO personal_config(data,at) SELECT json_set(coalesce((SELECT data FROM personal_config ORDER BY id DESC LIMIT 1),'{}'),'$.paused',json('true')),datetime('now')")
+            if "notification" in tables:
+                conn.execute("UPDATE notification SET status='unknown' WHERE status IN ('pending','sending')")
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     os.link(output, target)

@@ -1,3 +1,4 @@
+import {operations,notify} from './operations.ts'
 import {source as googleSource,requestGoogle,googleStatus} from './google.ts'
 import { migrate, transition, propose, signature, expire, validateNote } from './agent/controller.ts'
 import { dirname, resolve } from 'node:path'
@@ -83,6 +84,7 @@ export class Personal {
     UPDATE personal_task SET delivery='unknown' WHERE delivery='sending';
    `)
     migrate(this)
+    operations(this)
     this.run("update personal_approval set status='cancelled' where action='google' and status='approved'")
     this.engine = new Engine({
       repo: this.store,
@@ -232,6 +234,11 @@ export class Personal {
         this.run('insert into agent_artifact values(?,?,?)', row.id, file, now())
         if(spec.driveFolder&&spec.driveAccount===googleStatus(this).email)requestGoogle(this,{type:'upload',file,folder:spec.driveFolder})
       }
+      notify(this,status==='failed'?'failed':report||spreadsheet?'report':'done',row.id)
+      const day=india().slice(0,10)
+      for(const [period,limit] of [[day,this.config.daily],[day.slice(0,7),this.config.monthly]] as const){
+        if(this.one('select coalesce(sum(charged),0) n from personal_usage where day like ?',period+'%')!.n>=limit*0.8) notify(this,'budget',period)
+      }
       if (report) this.file('Report-' + row.id.slice(0, 8) + '.pdf', report, result, row.id)
       this.run(
         'update personal_task set status=?,result=?,delivery=? where id=?',
@@ -346,6 +353,7 @@ export class Personal {
         data = JSON.stringify(payload)
       this.run("insert into personal_approval values(?,?,?,'pending',?)", id, action, data, now())
       this.run('insert into agent_decision values(?,?,?)', id, signature(action, data), Date.now() + 900000)
+      notify(this,'approval',id)
       this.log('approval.requested', id)
       return id
     })

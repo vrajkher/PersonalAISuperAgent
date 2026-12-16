@@ -1,3 +1,4 @@
+import {notices} from './operations.ts'
 import { key } from '../src/core/index.ts'
 import { Personal, task } from './runtime.ts'
 
@@ -43,20 +44,19 @@ export async function telegram(app: Personal, token: string, owner: string) {
       const offset = Number(app.one("select value from personal_kv where id='offset'")?.value ?? 0)
       const updates = await call('getUpdates', { offset, timeout: 5, allowed_updates: ['message'] })
       for (const u of updates) acceptTelegram(app, u, owner)
-      if (process.env.TELEGRAM_APPROVAL_ALERTS === '1') {
-        for (const a of app.all(
-          "select id from personal_approval where status='pending' and not exists (select 1 from personal_kv where id='notified:'||personal_approval.id)",
-        )) {
-          app.run('insert into personal_kv values(?,?)', 'notified:' + a.id, 'queued')
-          try {
-            await call('sendMessage', {
-              chat_id: owner,
-              text: 'RAJ · Review a pending request in the private Web App → Approvals.',
-            })
-          } catch {
-            app.log('telegram.approval-unknown', a.id)
-          }
+      for(const note of app.all("select * from notification where status='pending' order by rowid limit 10")){
+        if(app.config.paused)break
+        const kind=note.kind as keyof typeof notices
+        if(process.env.TELEGRAM_NOTIFICATIONS!=='1'&&!(kind==='approval'&&process.env.TELEGRAM_APPROVAL_ALERTS==='1'))continue
+        if(kind==='approval'&&!app.one("select 1 from personal_approval where id=? and status='pending'",note.id.slice(9))){
+          app.run("update notification set status='expired' where id=?",note.id)
+          continue
         }
+        app.run("update notification set status='sending' where id=?",note.id)
+        try{
+          await call('sendMessage',{chat_id:owner,text:'RAJ · '+notices[kind]+'. Open your private dashboard.'})
+          app.run("update notification set status='sent' where id=?",note.id)
+        }catch{app.run("update notification set status='unknown' where id=?",note.id)}
       }
       for (const row of app.all("select * from personal_task where delivery='pending'")) {
         if (app.config.paused) break
