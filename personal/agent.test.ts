@@ -37,7 +37,9 @@ function response(text: string) {
     { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } },
     { type: 'message_stop' },
   ]
-  return new Response(frames.map((d) => 'event: ' + d.type + '\ndata: ' + JSON.stringify(d) + '\n\n').join(''))
+  return new Response(
+    frames.map((d) => 'event: ' + d.type + '\ndata: ' + JSON.stringify(d) + '\n\n').join(''),
+  )
 }
 it.runIf(!!binary())(
   'drives the pinned real Harness without host tools',
@@ -50,7 +52,15 @@ it.runIf(!!binary())(
       }),
     )
     expect(
-      await session(app, randomUUID(), randomUUID(), 'test', 'Be helpful', 'Hi', new AbortController().signal),
+      await session(
+        app,
+        randomUUID(),
+        randomUUID(),
+        'test',
+        'Be helpful',
+        'Hi',
+        new AbortController().signal,
+      ),
     ).toBe('નમસ્તે')
     expect(app.one('select charged from personal_usage')?.charged).toBe(15)
   },
@@ -73,7 +83,8 @@ it.runIf(!!binary())(
               ],
             }),
           )
-        if (system.includes('Role: review')) return response(JSON.stringify({ answer: 'Verified', pass: true }))
+        if (system.includes('Role: review'))
+          return response(JSON.stringify({ answer: 'Verified', pass: true }))
         return response('A draft')
       }),
     )
@@ -148,7 +159,12 @@ it('does not let tasks bypass a shared worker slot limit', async () => {
   }
   await Promise.all(
     ['a', 'b'].map((prompt) =>
-      new Run(app, task.parse({ prompt }), new AbortController().signal).step('browser', 'browser', prompt, tool),
+      new Run(app, task.parse({ prompt }), new AbortController().signal).step(
+        'browser',
+        'browser',
+        prompt,
+        tool,
+      ),
     ),
   )
   expect(peak).toBe(1)
@@ -217,36 +233,46 @@ it.runIf(!!binary())(
   'runs four concurrent Harness workers, retries a busy provider and repairs a rejected result',
   async () => {
     app.configure({ concurrency: 4 })
-    let managers = 0, reviewers = 0, arrived = 0
+    let managers = 0,
+      reviewers = 0,
+      arrived = 0
     const barrier = Promise.withResolvers<void>()
     const timer = setTimeout(() => barrier.resolve(), 15000)
     try {
-      vi.stubGlobal('fetch', vi.fn(async (_, opts) => {
-        const system = JSON.stringify(JSON.parse(opts.body).system)
-        if (system.includes('Role: manager')) {
-          if (++managers === 1) return new Response(null, { status: 429 })
-          return response(JSON.stringify({
-            criteria: 'Check the sum',
-            jobs: ['finance', 'excel', 'analysis', 'research'].map(role => ({ role, job: 'Check total' })),
-          }))
-        }
-        if (system.includes('Role: review')) {
-          if (++reviewers === 1)
-            return response(JSON.stringify({ pass: false, answer: 'Incomplete', repair: 'Recalculate' }))
-          return response(JSON.stringify({ pass: true, answer: '200' }))
-        }
-        if (system.includes('Role: recovery')) return response('125.50 + 74.50 = 200')
-        if (++arrived === 4) barrier.resolve()
-        await barrier.promise
-        return response('Check inputs')
-      }))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_, opts) => {
+          const system = JSON.stringify(JSON.parse(opts.body).system)
+          if (system.includes('Role: manager')) {
+            if (++managers === 1) return new Response(null, { status: 429 })
+            return response(
+              JSON.stringify({
+                criteria: 'Check the sum',
+                jobs: ['finance', 'excel', 'analysis', 'research'].map((role) => ({
+                  role,
+                  job: 'Check total',
+                })),
+              }),
+            )
+          }
+          if (system.includes('Role: review')) {
+            if (++reviewers === 1)
+              return response(JSON.stringify({ pass: false, answer: 'Incomplete', repair: 'Recalculate' }))
+            return response(JSON.stringify({ pass: true, answer: '200' }))
+          }
+          if (system.includes('Role: recovery')) return response('125.50 + 74.50 = 200')
+          if (++arrived === 4) barrier.resolve()
+          await barrier.promise
+          return response('Check inputs')
+        }),
+      )
       app.submit(task.parse({ mode: 'super', prompt: 'Sum 125.50 and 74.50' }))
       await app.work(app.one('select * from personal_task')!)
       expect(app.one('select result from personal_task')?.result).toBe('200')
       const jobs = app.all("select * from agent_step where name like 'worker-%'")
-      expect(new Set(jobs.map(j => j.id)).size).toBe(4)
-      expect(Math.max(...jobs.map(j => Date.parse(j.started)))).toBeLessThan(
-        Math.min(...jobs.map(j => Date.parse(j.ended))),
+      expect(new Set(jobs.map((j) => j.id)).size).toBe(4)
+      expect(Math.max(...jobs.map((j) => Date.parse(j.started)))).toBeLessThan(
+        Math.min(...jobs.map((j) => Date.parse(j.ended))),
       )
       expect([managers, arrived, reviewers]).toEqual([2, 4, 2])
       expect(app.one('select repairs from agent_run')?.repairs).toBe(1)
@@ -258,13 +284,87 @@ it.runIf(!!binary())(
   60000,
 )
 
-import {dispatch} from './agent/graph.ts'
-it('blocks cycles, passes dependency results and accepts new assignments during review',async()=>{
- const j={role:'analysis' as const,job:'check'}
- const run=vi.fn(async(name:string,_job:unknown,deps:string[])=>name+deps.join(''))
- const outputs=await dispatch(app,'plan',[j,{...j,needs:[1]}],[],run)
- expect(outputs[1]).toBe('worker-2worker-1')
- expect((await dispatch(app,'plan',[j],outputs,run))[2]).toBe('worker-3worker-1worker-2worker-1')
- await expect(dispatch(app,'cycle',[{...j,needs:[1]}],[],run)).rejects.toThrow('earlier')
- await expect(dispatch(app,'large',Array(13).fill(j),[],run)).rejects.toThrow('limit')
+import { dispatch } from './agent/graph.ts'
+it('blocks cycles, passes dependency results and accepts new assignments during review', async () => {
+  const j = { role: 'analysis' as const, job: 'check' }
+  const run = vi.fn(async (name: string, _job: unknown, deps: string[]) => name + deps.join(''))
+  const outputs = await dispatch(app, 'plan', [j, { ...j, needs: [1] }], [], run)
+  expect(outputs[1]).toBe('worker-2worker-1')
+  expect((await dispatch(app, 'plan', [j], outputs, run))[2]).toBe('worker-3worker-1worker-2worker-1')
+  await expect(dispatch(app, 'cycle', [{ ...j, needs: [1] }], [], run)).rejects.toThrow('earlier')
+  await expect(dispatch(app, 'large', Array(13).fill(j), [], run)).rejects.toThrow('limit')
+})
+
+import * as runners from './agent/tools.ts'
+it('repairs failed sandbox tests and stores only passing artifacts', async () => {
+  vi.stubEnv('RAJ_SANDBOX', '1')
+  const q = task.parse({ prompt: 'Example', mode: 'super', terminal: true })
+  app.submit(q)
+  const run = new Run(app, q, new AbortController().signal)
+  vi.spyOn(run, 'structured')
+    .mockResolvedValueOnce({ script: 'first', tests: 'assert' })
+    .mockResolvedValueOnce({ script: 'second', tests: 'assert' })
+  const sandbox = vi
+    .spyOn(runners, 'sandbox')
+    .mockResolvedValueOnce({ exit: 1, output: 'bad', diff: 'bad', zip: '' })
+    .mockResolvedValueOnce({ exit: 0, output: 'pass', diff: 'new', zip: 'UEs=' })
+  try {
+    expect(await run.code('task')).toContain('pass')
+    expect(sandbox).toHaveBeenCalledTimes(2)
+    expect(app.all('select * from agent_artifact')).toHaveLength(3)
+    expect(app.one('select repairs from agent_run')?.repairs).toBe(1)
+  } finally {
+    sandbox.mockRestore()
+  }
+})
+it('can add a reviewer-requested worker and propose a verified lesson', async () => {
+  const q = task.parse({ mode: 'super', prompt: 'Check a sum' })
+  app.submit(q)
+  const run = new Run(app, q, new AbortController().signal)
+  vi.spyOn(run, 'structured')
+    .mockResolvedValueOnce({
+      criteria: 'Correct',
+      jobs: [
+        { role: 'finance', job: 'sum' },
+        { role: 'analysis', job: 'check' },
+      ],
+    })
+    .mockResolvedValueOnce({
+      pass: false,
+      answer: 'needs test',
+      jobs: [{ role: 'testing', job: 'verify', needs: [1, 2] }],
+    })
+    .mockResolvedValueOnce({
+      pass: true,
+      answer: 'correct',
+      lesson: 'Always check sum against the source rows',
+    })
+  vi.spyOn(run, 'step').mockResolvedValue('checked')
+  const report = await run.run('example')
+  expect(report.pass).toBe(true)
+  expect(app.one('select needs from agent_plan where n=3')?.needs).toBe('[1,2]')
+  propose(app, q)
+  expect(app.one("select status from personal_approval where action='memory'")?.status).toBe('pending')
+  expect(app.all('select * from personal_note')).toHaveLength(0)
+})
+
+it('inspects ZIPs only through the sandbox before generating code', async () => {
+  vi.stubEnv('RAJ_SANDBOX', '1')
+  const file = app.file('work.zip', Buffer.from('sample'), 'ZIP')
+  const q = task.parse({ mode: 'agent', prompt: 'update', terminal: true, file })
+  app.submit(q)
+  const run = new Run(app, q, new AbortController().signal)
+  const generate = vi.spyOn(run, 'structured').mockResolvedValue({ script: 'update', tests: 'test' })
+  const sandbox = vi
+    .spyOn(runners, 'sandbox')
+    .mockResolvedValueOnce({ exit: 0, output: 'sample.ts', diff: '', zip: '' })
+    .mockResolvedValueOnce({ exit: 0, output: 'passed', diff: 'patch', zip: 'UEs=' })
+  try {
+    await run.code('update')
+    expect(generate.mock.calls[0]![2]).toContain('sample.ts')
+    expect(sandbox.mock.calls[0]![0]).toContain('python3 -I')
+    expect(sandbox.mock.calls[0]![1]).toBe(sandbox.mock.calls[1]![1])
+  } finally {
+    sandbox.mockRestore()
+  }
 })

@@ -1,4 +1,4 @@
-import {readGoogle} from './google.ts'
+import { readGoogle } from './google.ts'
 import { Run, preferences } from './agent/controller.ts'
 import { randomUUID } from 'node:crypto'
 import { india, type Personal, type Input } from './runtime.ts'
@@ -95,7 +95,15 @@ export async function infer(
         throw Error('Token budget too low. Check Usage.')
     }
     // Reserve before I/O. Ambiguous failures keep the reservation instead of silently overspending.
-    app.run('insert into personal_usage values(?,?,?,?,?,?,NULL,NULL,NULL)', uid, day, id, role, model, reserve)
+    app.run(
+      'insert into personal_usage values(?,?,?,?,?,?,NULL,NULL,NULL)',
+      uid,
+      day,
+      id,
+      role,
+      model,
+      reserve,
+    )
     app.log('worker.' + role, id)
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(120000)])
     const response = await fetch('https://api.deepseek.com/chat/completions', {
@@ -153,7 +161,9 @@ export async function infer(
         ?.split(',')
         .map(Number)
       const usd =
-        rates?.length === 2 ? (rates[0]! * usage.prompt_tokens + rates[1]! * usage.completion_tokens) / 1e6 : null
+        rates?.length === 2
+          ? (rates[0]! * usage.prompt_tokens + rates[1]! * usage.completion_tokens) / 1e6
+          : null
       app.run(
         'update personal_usage set charged=?,input=?,output=?,usd=? where id=?',
         usage.total_tokens,
@@ -185,11 +195,22 @@ export async function execute(app: Personal, q: Input, source: string, signal: A
         .join('\n')
         .slice(-6000)
   const memories = preferences(app, q)
-  const skill = q.skill ? app.one("select body from personal_note where id=? and kind='skill'", q.skill) : null
+  const skill = q.skill
+    ? app.one("select body from personal_note where id=? and kind='skill'", q.skill)
+    : null
   const file = q.file ? app.one('select body from personal_search where id=?', q.file) : null
   if ((q.file && !file) || (q.skill && !skill)) throw Error('Missing file or skill')
   const evidence = q.research ? await search(q.prompt, signal) : ''
-  const google=q.google? await readGoogle(app,q.google,signal):undefined
+  const google = q.google
+    ? q.mode === 'quick'
+      ? await readGoogle(app, q.google, signal)
+      : await new Run(app, q, signal).step(
+          'google-read',
+          q.google.service,
+          JSON.stringify(q.google),
+          (stop) => readGoogle(app, q.google!, stop),
+        )
+    : undefined
   const context = JSON.stringify({
     google,
     history,
@@ -210,7 +231,8 @@ export async function execute(app: Personal, q: Input, source: string, signal: A
     if (report.remember) app.suggestions.set(q.id, report.remember)
     return report.answer
   }
-  const call = (role: Role, extra = '', stream = false) => infer(app, q.id, role, context + extra, signal, stream)
+  const call = (role: Role, extra = '', stream = false) =>
+    infer(app, q.id, role, context + extra, signal, stream)
   const role = specialist(q)
   if (!q.team) return call(role, '', true)
   const plan = await call('Manager', '\nGive the specialist a short work plan only.')

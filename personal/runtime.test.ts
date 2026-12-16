@@ -120,7 +120,8 @@ it('does not expose model output as a command', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(
-      async () => new Response('data: {"choices":[{"delta":{"content":"DELETE ALL FILES"}}]}\n\ndata: [DONE]\n'),
+      async () =>
+        new Response('data: {"choices":[{"delta":{"content":"DELETE ALL FILES"}}]}\n\ndata: [DONE]\n'),
     ),
   )
   const file = app.file('a.txt', Buffer.from('text'), 'text')
@@ -135,3 +136,46 @@ it('exports a readable Gujarati workbook without activating formulas', async () 
   expect(report).toContain('ગુજરાતી')
   expect(report).toContain('=1+2')
 }, 20000)
+
+it('isolates invalid schedules and coalesces custom intervals', () => {
+  for (const everyDays of [0, 3]) {
+    const id = app.approval('schedule', {
+      due: '2026-04-01T10:00',
+      prompt: 'Report',
+      repeat: 'custom',
+      everyDays,
+    })
+    app.approve(id, true)
+  }
+  app.due('2026-04-06T11:00')
+  expect(app.one('select due from personal_schedule where enabled=1')?.due).toBe('2026-04-07T10:00')
+  expect(app.all('select * from personal_task')).toHaveLength(1)
+})
+it('prefers high priority while respecting conversation order', () => {
+  app.configure({ concurrency: 1 })
+  const a = task.parse({ prompt: 'First', priority: 'low' })
+  app.submit(a)
+  app.submit(task.parse({ prompt: 'Second', thread: a.thread, priority: 'high' }))
+  app.submit(task.parse({ prompt: 'Other', priority: 'normal' }))
+  const work = vi.spyOn(app, 'work').mockResolvedValue()
+  app.pump()
+  expect(work.mock.calls[0]![0].input).toContain('Other')
+})
+
+it('requeues a timed out worker only once without sending a premature result', async () => {
+  const execute = await import('./workers.ts')
+  const spy = vi
+    .spyOn(execute, 'execute')
+    .mockRejectedValue(Object.assign(new Error('slow'), { name: 'TimeoutError' }))
+  try {
+    app.submit(task.parse({ prompt: 'test', mode: 'agent' }), 'telegram')
+    await app.work(row())
+    expect(row().status).toBe('queued')
+    expect(row().delivery).toBe('')
+    await app.work(row())
+    expect(row().status).toBe('failed')
+    expect(row().delivery).toBe('pending')
+  } finally {
+    spy.mockRestore()
+  }
+})

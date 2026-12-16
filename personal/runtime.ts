@@ -1,5 +1,5 @@
-import {operations,notify} from './operations.ts'
-import {source as googleSource,requestGoogle,googleStatus} from './google.ts'
+import { operations, notify } from './operations.ts'
+import { source as googleSource, requestGoogle, googleStatus } from './google.ts'
 import { migrate, transition, propose, signature, expire, validateNote } from './agent/controller.ts'
 import { dirname, resolve } from 'node:path'
 import { Store } from '../src/app/store.ts'
@@ -44,10 +44,13 @@ export const task = z.object({
   private: z.boolean().default(false),
   project: z.string().trim().max(100).default(''),
   team: z.boolean().default(false),
-  priority:z.enum(['normal','high','low']).default('normal'),
-  google:googleSource.optional(),
-  driveFolder:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional(),
-  driveAccount:z.string().email().optional(),
+  priority: z.enum(['normal', 'high', 'low']).default('normal'),
+  google: googleSource.optional(),
+  driveFolder: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,200}$/)
+    .optional(),
+  driveAccount: z.string().email().optional(),
   research: z.boolean().default(false),
   spreadsheet: z.boolean().default(false),
   linked: z.boolean().default(false),
@@ -58,6 +61,7 @@ export type Row = Record<string, any>
 export type Source = 'web' | 'telegram' | 'schedule'
 export class Personal {
   workerCount = 0
+  lessons = new Map<string, string>()
   suggestions = new Map<string, string>()
   drafts = new Map<string, Row>()
   trials = new Map<string, AbortController>()
@@ -106,9 +110,10 @@ export class Personal {
       emit: (e) => this.log(e.type, String('ticketId' in e.data ? e.data.ticketId : '')),
     })
     for (const row of this.all("select * from personal_task where status='working'")) {
-      this.finish(row, 'failed', 'Interrupted. Review before retrying.')
       const run = this.one('select * from agent_run where task=?', row.id)
-      if (run && run.deadline > Date.now() && !JSON.parse(row.input).private) {
+      const resume = !!(run && run.deadline > Date.now() && !JSON.parse(row.input).private)
+      this.finish(row, 'failed', 'Interrupted. Review before retrying.', undefined, undefined, resume)
+      if (resume) {
         this.control(row.id, 'retry')
         this.log('checkpoint.resume', row.id)
       }
@@ -137,7 +142,11 @@ export class Personal {
   }
   submit(input: Input, source: Source = 'web') {
     if (this.one('select id from personal_task where id=?', input.id)) return input.id
-    if(input.driveFolder&&(!input.spreadsheet||!input.driveAccount||input.driveAccount!==googleStatus(this).email)) throw Error('Select XLSX and connect Google')
+    if (
+      input.driveFolder &&
+      (!input.spreadsheet || !input.driveAccount || input.driveAccount !== googleStatus(this).email)
+    )
+      throw Error('Select XLSX and connect Google')
     if (input.linked && !input.url) throw Error('Select Agent and add a public URL')
     if (input.terminal && process.env.RAJ_SANDBOX !== '1') throw Error('Unsupported terminal on this host')
     if (input.mode === 'quick' && (input.terminal || input.url))
@@ -204,7 +213,14 @@ export class Personal {
       } else throw Error('Invalid transition')
     })
   }
-  finish(row: Row, status: 'done' | 'failed', result: string, report?: Buffer, spreadsheet?: Buffer) {
+  finish(
+    row: Row,
+    status: 'done' | 'failed',
+    result: string,
+    report?: Buffer,
+    spreadsheet?: Buffer,
+    retrying = false,
+  ) {
     this.store.atomic(() => {
       if (this.one('select status from personal_task where id=?', row.id)?.status !== 'working') return
       this.engine.report(row.ticket, {
@@ -216,7 +232,7 @@ export class Personal {
         transition(this, row.id, status === 'done' ? 'completed' : status)
         if (status === 'done') propose(this, spec, this.suggestions.get(row.id))
       }
-      if (spec.skill) {
+      if (spec.skill && !retrying) {
         const column = status === 'done' ? 'success' : 'failure'
         this.run(
           'insert into skill_metric(id,' +
@@ -232,19 +248,29 @@ export class Personal {
       if (spreadsheet) {
         const file = this.file('Report-' + row.id.slice(0, 8) + '.xlsx', spreadsheet, result)
         this.run('insert into agent_artifact values(?,?,?)', row.id, file, now())
-        if(spec.driveFolder&&spec.driveAccount===googleStatus(this).email)requestGoogle(this,{type:'upload',file,folder:spec.driveFolder})
+        if (spec.driveFolder && spec.driveAccount === googleStatus(this).email)
+          requestGoogle(this, { type: 'upload', file, folder: spec.driveFolder })
       }
-      notify(this,status==='failed'?'failed':report||spreadsheet?'report':'done',row.id)
-      const day=india().slice(0,10)
-      for(const [period,limit] of [[day,this.config.daily],[day.slice(0,7),this.config.monthly]] as const){
-        if(this.one('select coalesce(sum(charged),0) n from personal_usage where day like ?',period+'%')!.n>=limit*0.8) notify(this,'budget',period)
+      if (!retrying)
+        notify(this, status === 'failed' ? 'failed' : report || spreadsheet ? 'report' : 'done', row.id)
+      const day = india().slice(0, 10)
+      for (const [period, limit] of [
+        [day, this.config.daily],
+        [day.slice(0, 7), this.config.monthly],
+      ] as const) {
+        if (
+          this.one('select coalesce(sum(charged),0) n from personal_usage where day like ?', period + '%')!
+            .n >=
+          limit * 0.8
+        )
+          notify(this, 'budget', period)
       }
       if (report) this.file('Report-' + row.id.slice(0, 8) + '.pdf', report, result, row.id)
       this.run(
         'update personal_task set status=?,result=?,delivery=? where id=?',
         status,
         result,
-        row.source === 'telegram' ? 'pending' : '',
+        row.source === 'telegram' && !retrying ? 'pending' : '',
         row.id,
       )
     })
@@ -275,10 +301,27 @@ export class Personal {
       ctrl.signal.throwIfAborted()
       this.finish(row, 'done', result, pdf, spreadsheet)
     } catch (e) {
-      this.finish(row, 'failed', e instanceof Error ? e.message.slice(0, 250) : 'Worker failed')
+      const message = e instanceof Error ? e.message.slice(0, 250) : 'Worker failed'
+      const retry =
+        run &&
+        deadline > Date.now() &&
+        !JSON.parse(row.input).private &&
+        (ctrl.signal.reason?.message === 'Worker lease expired' ||
+          (!ctrl.signal.aborted && e instanceof Error && e.name === 'TimeoutError')) &&
+        this.one('select status from personal_task where id=?', row.id)?.status === 'working' &&
+        !this.one('select 1 from personal_kv where id=?', 'timeout:' + row.id)
+      this.store.atomic(() => {
+        this.finish(row, 'failed', message, undefined, undefined, !!retry)
+        if (retry) {
+          this.run('insert into personal_kv values(?,?)', 'timeout:' + row.id, now())
+          this.control(row.id, 'retry')
+          this.log('worker.requeued', row.id)
+        }
+      })
     } finally {
       clearTimeout(timer)
       ctrl.abort()
+      this.lessons.delete(row.id)
       this.suggestions.delete(row.id)
       this.drafts.delete(row.id)
       this.active.delete(row.id)
@@ -287,15 +330,20 @@ export class Personal {
   }
   pump() {
     expire(this)
-    const timestamp=Date.now()
-    for(const lease of this.all('select * from agent_lease where deadline<? or heartbeat<?',timestamp,timestamp-60000)){
-      const ctrl=this.active.get(lease.task)
-      if(ctrl && !ctrl.signal.aborted){
+    const timestamp = Date.now()
+    for (const lease of this.all(
+      'select * from agent_lease where deadline<? or heartbeat<?',
+      timestamp,
+      timestamp - 60000,
+    )) {
+      const ctrl = this.active.get(lease.task)
+      if (ctrl && !ctrl.signal.aborted) {
         ctrl.abort(Error('Worker lease expired'))
-        this.log('worker.timeout',lease.task)
+        this.log('worker.timeout', lease.task)
       }
     }
-    if(this.workerCount)this.run('update agent_lease set heartbeat=? where heartbeat<?',timestamp,timestamp-5000)
+    if (this.workerCount)
+      this.run('update agent_lease set heartbeat=? where heartbeat<?', timestamp, timestamp - 5000)
     const cfg = this.config
     if (cfg.paused) return
     this.due()
@@ -308,37 +356,51 @@ export class Personal {
   }
   due(clock = india()) {
     for (const row of this.all('select * from personal_schedule where enabled=1 and due<=?', clock))
-      this.store.atomic(() => {
-        const spec = JSON.parse(row.data)
-        const id = key(row.id, row.due)
-        if((spec.driveAccount||spec.google?.email)&&[spec.driveAccount,spec.google?.email].some(e=>e&&e!==googleStatus(this).email)){
-          this.run('update personal_schedule set enabled=0 where id=?',row.id)
-          this.log('schedule.google-disconnected',row.id)
-          return
-        }
-        const input = task.parse({ ...spec, id: undefined })
-        if (!spec.proactive || this.config.mode === 'auto') {
-          this.submit(input, 'schedule')
-          this.log('schedule.run ' + row.due, row.id)
-        } else if (this.config.mode === 'observe') {
-          this.approval('suggest', input)
-          this.log('schedule.wouldAccept', id)
-        } else this.log('schedule.ignored', id)
-        if (row.due < clock) this.log('schedule.late ' + row.due, row.id)
-        let next = row.due
-        const days = spec.repeat === 'custom' ? spec.everyDays : spec.repeat === 'weekly' ? 7 : 1
-        if (spec.repeat !== 'once') {
-          do {
-            next = new Date(Date.parse(next + 'Z') + days * 86400000).toISOString().slice(0, 16)
-          } while (next <= clock)
-        }
-        this.run(
-          'update personal_schedule set enabled=?,due=? where id=?',
-          Number(spec.repeat !== 'once'),
-          next,
-          row.id,
-        )
-      })
+      try {
+        this.store.atomic(() => {
+          const spec = JSON.parse(row.data)
+          const id = key(row.id, row.due)
+          if (
+            (spec.driveAccount || spec.google?.email) &&
+            [spec.driveAccount, spec.google?.email].some((e) => e && e !== googleStatus(this).email)
+          ) {
+            this.run('update personal_schedule set enabled=0 where id=?', row.id)
+            this.log('schedule.google-disconnected', row.id)
+            return
+          }
+          if (
+            spec.repeat === 'custom' &&
+            (!Number.isInteger(spec.everyDays) || spec.everyDays < 1 || spec.everyDays > 365)
+          )
+            throw Error('Invalid interval')
+          const input = task.parse({ ...spec, id: undefined })
+          if (!spec.proactive || this.config.mode === 'auto') {
+            this.submit(input, 'schedule')
+            this.log('schedule.run ' + row.due, row.id)
+          } else if (this.config.mode === 'observe') {
+            this.approval('suggest', input)
+            this.log('schedule.wouldAccept', id)
+          } else this.log('schedule.ignored', id)
+          if (row.due < clock) this.log('schedule.late ' + row.due, row.id)
+          let next = row.due
+          const days = spec.repeat === 'custom' ? spec.everyDays : spec.repeat === 'weekly' ? 7 : 1
+          if (spec.repeat !== 'once') {
+            do {
+              next = new Date(Date.parse(next + 'Z') + days * 86400000).toISOString().slice(0, 16)
+            } while (next <= clock)
+          }
+          this.run(
+            'update personal_schedule set enabled=?,due=? where id=?',
+            Number(spec.repeat !== 'once'),
+            next,
+            row.id,
+          )
+        })
+      } catch {
+        this.run('update personal_schedule set enabled=0 where id=?', row.id)
+        this.log('schedule.invalid', row.id)
+        notify(this, 'failed', row.id)
+      }
   }
   file(name: string, buf: Buffer, body: string, id: string = randomUUID()) {
     this.store.atomic(() => {
@@ -353,7 +415,7 @@ export class Personal {
         data = JSON.stringify(payload)
       this.run("insert into personal_approval values(?,?,?,'pending',?)", id, action, data, now())
       this.run('insert into agent_decision values(?,?,?)', id, signature(action, data), Date.now() + 900000)
-      notify(this,'approval',id)
+      notify(this, 'approval', id)
       this.log('approval.requested', id)
       return id
     })
@@ -364,7 +426,8 @@ export class Personal {
       const row = this.one("select * from personal_approval where id=? and status='pending'", id)
       if (!row) throw Error('Already handled')
       if (
-        this.one('select digest from agent_decision where id=?', id)?.digest !== signature(row.action, row.payload)
+        this.one('select digest from agent_decision where id=?', id)?.digest !==
+        signature(row.action, row.payload)
       )
         throw Error('Approval changed')
       const p = JSON.parse(row.payload)
@@ -404,7 +467,14 @@ export class Personal {
             )
             if (!changes.changes) throw Error('Item has changed')
           } else
-            this.run('insert into personal_note values(?,?,?,?,?)', target, row.action, p.title, p.body, now())
+            this.run(
+              'insert into personal_note values(?,?,?,?,?)',
+              target,
+              row.action,
+              p.title,
+              p.body,
+              now(),
+            )
           if (row.action === 'skill') {
             this.run(
               'insert into skill_version select ?,coalesce(max(version),0)+1,?,? from skill_version where id=?',
@@ -422,9 +492,11 @@ export class Personal {
               p.expires || null,
               p.kind || 'preference',
             )
-        } else if(row.action==='google'||row.action==='backup-drive'){
-          if(this.config.paused||!p.email||p.email!==googleStatus(this).email)throw Error('Google unavailable')
-          if(row.action==='backup-drive')this.run("insert or replace into personal_kv values('backup.drive',?)",row.payload)
+        } else if (row.action === 'google' || row.action === 'backup-drive') {
+          if (this.config.paused || !p.email || p.email !== googleStatus(this).email)
+            throw Error('Google unavailable')
+          if (row.action === 'backup-drive')
+            this.run("insert or replace into personal_kv values('backup.drive',?)", row.payload)
         } else if (row.action === 'form') {
           this.log('form.approved', id)
         } else if (row.action === 'schedule')

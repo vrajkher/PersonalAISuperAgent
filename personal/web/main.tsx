@@ -1,4 +1,4 @@
-import {Control,GoogleFields} from './control.tsx'
+import { Control, GoogleFields } from './control.tsx'
 import './style.css'
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -17,7 +17,11 @@ const pages = [
   'Usage',
   'Settings',
   'Mission Control',
-  'Projects','Integrations','Backup & Recovery','Task Planner','Coding Workspace',
+  'Projects',
+  'Integrations',
+  'Backup & Recovery',
+  'Task Planner',
+  'Coding Workspace',
 ]
 const names = [
   'ચેટ',
@@ -31,9 +35,13 @@ const names = [
   'વપરાશ',
   'સેટિંગ્સ',
   'વર્કર્સ',
-  'પ્રોજેક્ટ','જોડાણો','બેકઅપ અને રિકવરી','કામનો પ્લાન','કોડિંગ',
+  'પ્રોજેક્ટ',
+  'જોડાણો',
+  'બેકઅપ અને રિકવરી',
+  'કામનો પ્લાન',
+  'કોડિંગ',
 ]
-const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙', '◈', '▧','↔','⟳','☰','⌘']
+const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙', '◈', '▧', '↔', '⟳', '☰', '⌘']
 const date = (s: string) =>
   new Date(s).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
 const button = (s: string, fn: () => void) => (
@@ -141,7 +149,8 @@ function App() {
         </form>
       </div>
     )
-  const { tasks, files, notes, integrations, config, approvals, schedules, events, usage, totals, versions } = data
+  const { tasks, files, notes, integrations, config, approvals, schedules, events, usage, totals, versions } =
+    data
   const messages = tasks.filter((x: R) => x.thread === thread).reverse()
   const nav = gu ? names : pages
   const list = (rows: R[], render: (r: R) => React.ReactNode) =>
@@ -176,10 +185,17 @@ function App() {
           }
         })}
       <small>{date(r.at)} IST</small>
-      {['working', 'queued', 'failed'].includes(r.status) &&
-        button(r.status === 'failed' ? 'Retry' : 'Stop', () =>
-          send('tasks', { id: r.id, action: r.status === 'failed' ? 'retry' : 'stop' }),
-        )}
+      {r.status === 'failed' && r.result.startsWith('Clarification required:')
+        ? button(l('Add details', 'વધુ માહિતી આપો'), () => {
+            openChat(r)
+            choose(r.input.mode)
+            select(r.input.file || '')
+            write(r.input.prompt + '\n' + r.result + '\n')
+          })
+        : ['working', 'queued', 'failed'].includes(r.status) &&
+          button(r.status === 'failed' ? 'Retry' : 'Stop', () =>
+            send('tasks', { id: r.id, action: r.status === 'failed' ? 'retry' : 'stop' }),
+          )}
       {files
         .filter((f: R) => f.id === r.id || data.artifacts.some((a: R) => a.task === r.id && a.file === f.id))
         .map((f: R) => (
@@ -226,13 +242,24 @@ function App() {
       )}
       <details className="tools">
         <summary>{l('Project, privacy and tools', 'પ્રોજેક્ટ, ગોપનીયતા અને સાધનો')}</summary>
-        <select name="priority" aria-label="Priority"><option value="normal">{l('Normal priority','સામાન્ય')}</option><option value="high">{l('High priority','અગ્રતા')}</option><option value="low">{l('Low priority','ઓછી અગ્રતા')}</option></select>
-        {integrations.google.email&&<>
-          <GoogleFields l={l}/>
-          <small>{l('Selected Google data goes to DeepSeek. For an upload request, select XLSX and enter a folder ID.','પસંદ કરેલી માહિતી DeepSeekને મોકલાશે. અપલોડ માટે XLSX પસંદ કરી ફોલ્ડર ID આપો.')}</small>
-          <input name="driveFolder" placeholder="Drive folder ID · optional"/>
-        </>}
-        <input name="project"  maxLength={100} placeholder={l('Project name', 'પ્રોજેક્ટનું નામ')} />
+        <select name="priority" aria-label="Priority">
+          <option value="normal">{l('Normal priority', 'સામાન્ય')}</option>
+          <option value="high">{l('High priority', 'અગ્રતા')}</option>
+          <option value="low">{l('Low priority', 'ઓછી અગ્રતા')}</option>
+        </select>
+        {integrations.google.email && (
+          <>
+            <GoogleFields l={l} />
+            <small>
+              {l(
+                'Selected Google data goes to DeepSeek. For an upload request, select XLSX and enter a folder ID.',
+                'પસંદ કરેલી માહિતી DeepSeekને મોકલાશે. અપલોડ માટે XLSX પસંદ કરી ફોલ્ડર ID આપો.',
+              )}
+            </small>
+            <input name="driveFolder" placeholder="Drive folder ID · optional" />
+          </>
+        )}
+        <input name="project" maxLength={100} placeholder={l('Project name', 'પ્રોજેક્ટનું નામ')} />
         <label>
           <input type="checkbox" name="private" />
           {l(
@@ -251,6 +278,14 @@ function App() {
               <input type="checkbox" name="terminal" disabled={!integrations.sandbox} />
               {l('Run code in offline sandbox', 'અલગ વાતાવરણમાં કોડ ચલાવો')}
             </label>
+            {integrations.sandbox && (
+              <small>
+                {l(
+                  'Source excerpts and console output go to DeepSeek. Remove secrets before upload.',
+                  'કોડના અંશ અને પરિણામ DeepSeekને મોકલાશે. અપલોડ પહેલાં ગુપ્ત માહિતી કાઢો.',
+                )}
+              </small>
+            )}
             {!integrations.sandbox && (
               <small>{l('Terminal unavailable on this host', 'આ સર્વર પર ટર્મિનલ ઉપલબ્ધ નથી')}</small>
             )}
@@ -261,9 +296,9 @@ function App() {
   )
   const flags = (b: R) => ({
     ...b,
-    google:b.service?{service:b.service,query:b.query,email:integrations.google.email}:undefined,
-    driveAccount:b.driveFolder?integrations.google.email:undefined,
-    driveFolder:b.driveFolder||undefined,
+    google: b.service ? { service: b.service, query: b.query, email: integrations.google.email } : undefined,
+    driveAccount: b.driveFolder ? integrations.google.email : undefined,
+    driveFolder: b.driveFolder || undefined,
     file: b.file || undefined,
     skill: b.skill || undefined,
     spreadsheet: !!b.spreadsheet,
@@ -332,7 +367,7 @@ function App() {
             </p>
           )}
           {page !== 0 && <h1>{nav[page]}</h1>}
-          {page>=12&&<Control key={page} page={page} data={data} l={l} send={send} open={open}/>}
+          {page >= 12 && <Control key={page} page={page} data={data} l={l} send={send} open={open} />}
           {page === 0 && (
             <>
               {!messages.length ? (
@@ -384,7 +419,10 @@ function App() {
                 <div className="line">
                   {button('＋ ' + l('Upload', 'અપલોડ'), () => open(2))}
                   <span className="space" />
-                  <button className="primary" disabled={!integrations.deepseek || config.paused || !prompt.trim()}>
+                  <button
+                    className="primary"
+                    disabled={!integrations.deepseek || config.paused || !prompt.trim()}
+                  >
                     {l('Send', 'મોકલો')} ↑
                   </button>
                 </div>
@@ -403,8 +441,8 @@ function App() {
                 </div>
               )}
               <small>
-                DeepSeek · Selected files and saved preferences are sent with your request. Web search sends the
-                query to Brave.
+                DeepSeek · Selected files and saved preferences are sent with your request. Web search sends
+                the query to Brave.
               </small>
             </>
           )}
@@ -580,13 +618,19 @@ function App() {
             <>
               {integrations.deepseek && (
                 <form className="card" onSubmit={form((b) => send('plan-schedule', b, () => open(6)))}>
-                  <input name="request" placeholder="દર સોમવારે સવારે ૯ વાગ્યે અઠવાડિયાનો પ્લાન બનાવો" required />
+                  <input
+                    name="request"
+                    placeholder="દર સોમવારે સવારે ૯ વાગ્યે અઠવાડિયાનો પ્લાન બનાવો"
+                    required
+                  />
                   <button>Draft schedule with DeepSeek</button>
                 </form>
               )}
               <form
                 className="card"
-                onSubmit={form((b) => send('schedules', { ...flags(b), proactive: !!b.proactive }, () => open(6)))}
+                onSubmit={form((b) =>
+                  send('schedules', { ...flags(b), proactive: !!b.proactive }, () => open(6)),
+                )}
               >
                 <textarea name="prompt" required placeholder="What should RAJ do?" />
                 {options}
@@ -597,9 +641,13 @@ function App() {
                 <select name="repeat">
                   <option>once</option>
                   <option>daily</option>
-                  <option>weekly</option><option>custom</option>
+                  <option>weekly</option>
+                  <option>custom</option>
                 </select>
-                <label>Custom interval · days <input type="number" min="1" max="365" name="everyDays" defaultValue="2"/></label>
+                <label>
+                  Custom interval · days{' '}
+                  <input type="number" min="1" max="365" name="everyDays" defaultValue="2" />
+                </label>
                 <label>
                   <input type="checkbox" name="proactive" />
                   Apply proactive mode instead of running directly
@@ -612,7 +660,9 @@ function App() {
                   <p>
                     {r.due} IST · {JSON.parse(r.data).repeat}
                   </p>
-                  {button(r.enabled ? 'Pause' : 'Resume', () => send('schedules', { id: r.id, action: 'toggle' }))}
+                  {button(r.enabled ? 'Pause' : 'Resume', () =>
+                    send('schedules', { id: r.id, action: 'toggle' }),
+                  )}
                   {del('schedule', r.id)}
                 </>
               ))}
@@ -621,7 +671,8 @@ function App() {
           {page === 6 &&
             list(approvals, (r) => (
               <>
-                <strong>{r.action}</strong> · <small>Expires {date(new Date(r.expires).toISOString())} IST</small>
+                <strong>{r.action}</strong> ·{' '}
+                <small>Expires {date(new Date(r.expires).toISOString())} IST</small>
                 <pre>{JSON.stringify(JSON.parse(r.payload), null, 2)}</pre>
                 {[true, false].map((accept) => (
                   <button key={String(accept)} onClick={() => send('approvals', { id: r.id, accept })}>
@@ -652,10 +703,17 @@ function App() {
                 {button(l('Emergency stop', 'બધું રોકો'), () => send('system/emergency-stop', {}))}
               </div>
               <div className="line">
-              {button(l('Task Planner','કામનો પ્લાન'),()=>open(14))}
-              {button(config.paused?l('Resume','ચાલુ કરો'):l('Pause queue','નવા કામ રોકો'),()=>send('settings',{...config,paused:!config.paused}))}
+                {button(l('Task Planner', 'કામનો પ્લાન'), () => open(14))}
+                {button(config.paused ? l('Resume', 'ચાલુ કરો') : l('Pause queue', 'નવા કામ રોકો'), () =>
+                  send('settings', { ...config, paused: !config.paused }),
+                )}
               </div>
-              {data.leases.map((r:R)=><p key={r.id}>{r.id.slice(0,8)} · {l('Heartbeat','છેલ્લી સ્થિતિ')} {date(new Date(r.heartbeat).toISOString())}</p>)}
+              {data.leases.map((r: R) => (
+                <p key={r.id}>
+                  {r.id.slice(0, 8)} · {l('Heartbeat', 'છેલ્લી સ્થિતિ')}{' '}
+                  {date(new Date(r.heartbeat).toISOString())}
+                </p>
+              ))}
               {details.length > 0 && (
                 <>
                   <h2>Step results</h2>
@@ -681,8 +739,8 @@ function App() {
                   </div>
                   <small>
                     {date(w.started)} IST ·{' '}
-                    {w.ended ? ((Date.parse(w.ended) - Date.parse(w.started)) / 1000).toFixed(1) + ' s' : '…'} ·{' '}
-                    {w.id}
+                    {w.ended ? ((Date.parse(w.ended) - Date.parse(w.started)) / 1000).toFixed(1) + ' s' : '…'}{' '}
+                    · {w.id}
                   </small>
                   <p>{tasks.find((t: R) => t.id === w.task)?.input.prompt}</p>
                   {w.error && <pre>{w.error}</pre>}
@@ -747,7 +805,7 @@ function App() {
               <p>Configure server secrets in the private environment and restart.</p>
               {Object.entries(integrations).map(([k, v]) => (
                 <p key={k}>
-                  {k} {badges((k==='google'?integrations.google.email:v) ? 'configured' : 'off')}
+                  {k} {badges((k === 'google' ? integrations.google.email : v) ? 'configured' : 'off')}
                 </p>
               ))}
               <form

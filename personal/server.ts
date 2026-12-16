@@ -1,5 +1,14 @@
-import {snapshot} from './operations.ts'
-import {connect,complete,googleStatus,disconnect,requestGoogle,deliver,source,readGoogle} from './google.ts'
+import { snapshot } from './operations.ts'
+import {
+  connect,
+  complete,
+  googleStatus,
+  disconnect,
+  requestGoogle,
+  deliver,
+  source,
+  readGoogle,
+} from './google.ts'
 import { binary } from './agent/harness.ts'
 import { sandboxReady } from './agent/tools.ts'
 import { Run, signature, validateNote, expire } from './agent/controller.ts'
@@ -51,13 +60,18 @@ function state() {
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
-    notificationsEnabled:env.TELEGRAM_NOTIFICATIONS==='1',
-    notifications:app.all('select * from notification order by rowid desc limit 50'),
-    backups:app.all('select * from backup_log order by rowid desc limit 30'),
-    backupConfig:{enabled:!!env.RAJ_BACKUP_KEY_FILE,drive:app.one("select value from personal_kv where id='backup.drive'")?.value},
-    integrations: { ...integrations, sandbox,google:googleStatus(app) },
-    plans:app.all('select * from agent_plan where task in (select id from personal_task order by rowid desc limit 50) order by rowid desc'),
-    leases:app.all('select * from agent_lease'),
+    notificationsEnabled: env.TELEGRAM_NOTIFICATIONS === '1',
+    notifications: app.all('select * from notification order by rowid desc limit 50'),
+    backups: app.all('select * from backup_log order by rowid desc limit 30'),
+    backupConfig: {
+      enabled: !!env.RAJ_BACKUP_KEY_FILE,
+      drive: app.one("select value from personal_kv where id='backup.drive'")?.value,
+    },
+    integrations: { ...integrations, sandbox, google: googleStatus(app) },
+    plans: app.all(
+      'select * from agent_plan where task in (select id from personal_task order by rowid desc limit 50) order by rowid desc',
+    ),
+    leases: app.all('select * from agent_lease'),
     runs: app.all('select * from agent_run order by rowid desc limit 100'),
     workers: app.all(
       'select id,task,name,role,parent,status,started,ended,error from agent_step order by rowid desc limit 300',
@@ -96,25 +110,41 @@ const schedule = task.extend({
     .string()
     .regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/)
     .refine((s) => new Date(s + 'Z').toISOString().slice(0, 16) === s),
-  repeat: z.enum(['once', 'daily', 'weekly','custom']),
-  everyDays:z.coerce.number().int().min(1).max(365).default(1),
+  repeat: z.enum(['once', 'daily', 'weekly', 'custom']),
+  everyDays: z.coerce.number().int().min(1).max(365).default(1),
   proactive: z.boolean().default(false),
 })
 let conversions = 0
 async function action(route: string, b: any) {
   switch (route) {
-    case 'integrations/google/disconnect': disconnect(app);break
-    case 'integrations/google/read': return {text:await readGoogle(app,source.parse(b),AbortSignal.timeout(90000))}
-    case 'integrations/google/action':return {id:requestGoogle(app,b)}
-    case 'backups/run':
-      if(!env.RAJ_BACKUP_KEY_FILE)throw Error('Unsupported backup configuration')
-      void snapshot(app,true).catch(()=>app.log('backup.failed'))
+    case 'integrations/google/disconnect':
+      disconnect(app)
       break
-    case 'backups/drive':{
-      if(b.disable){app.run("delete from personal_kv where id='backup.drive'");break}
-      const email=googleStatus(app).email
-      if(!email)throw Error('Google unavailable')
-      return {id:app.approval('backup-drive',{email,folder:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).parse(b.folder),policy:'Upload every verified encrypted backup including manual snapshots until disabled'})}
+    case 'integrations/google/read':
+      return { text: await readGoogle(app, source.parse(b), AbortSignal.timeout(90000)) }
+    case 'integrations/google/action':
+      return { id: requestGoogle(app, b) }
+    case 'backups/run':
+      if (!env.RAJ_BACKUP_KEY_FILE) throw Error('Unsupported backup configuration')
+      void snapshot(app, true).catch(() => app.log('backup.failed'))
+      break
+    case 'backups/drive': {
+      if (b.disable) {
+        app.run("delete from personal_kv where id='backup.drive'")
+        break
+      }
+      const email = googleStatus(app).email
+      if (!email) throw Error('Google unavailable')
+      return {
+        id: app.approval('backup-drive', {
+          email,
+          folder: z
+            .string()
+            .regex(/^[A-Za-z0-9_-]{1,200}$/)
+            .parse(b.folder),
+          policy: 'Upload every verified encrypted backup including manual snapshots until disabled',
+        }),
+      }
     }
     case 'chat':
       if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
@@ -146,7 +176,9 @@ async function action(route: string, b: any) {
         .parse(b)
       validateNote(n.title + ' ' + n.body)
       const kind = route === 'memory' ? 'memory' : 'skill'
-      const base = n.id ? app.one('select at from personal_note where id=? and kind=?', n.id, kind)?.at : undefined
+      const base = n.id
+        ? app.one('select at from personal_note where id=? and kind=?', n.id, kind)?.at
+        : undefined
       if (n.id && !base) throw Error('Missing item')
       if (kind === 'skill') {
         if (app.trials.size || app.config.paused) throw Error('Skill trial busy or paused')
@@ -154,10 +186,11 @@ async function action(route: string, b: any) {
           q = task.parse({ prompt: 'Skill test' })
         app.trials.set(q.id, ctrl)
         try {
-          const trial = await new Run(app, q, AbortSignal.any([ctrl.signal, AbortSignal.timeout(240000)])).trial(
-            n.title,
-            n.body,
-          )
+          const trial = await new Run(
+            app,
+            q,
+            AbortSignal.any([ctrl.signal, AbortSignal.timeout(240000)]),
+          ).trial(n.title, n.body)
           ctrl.signal.throwIfAborted()
           app.approval(kind, { ...n, base, trial })
         } finally {
@@ -224,10 +257,15 @@ async function action(route: string, b: any) {
         AbortSignal.timeout(90000),
       )
       const parsed = JSON.parse(result.replace(/^```(?:json)?|```$/g, '').trim())
-      app.approval('schedule', schedule.parse({ due: parsed.due, prompt: parsed.prompt, repeat: parsed.repeat }))
+      app.approval(
+        'schedule',
+        schedule.parse({ due: parsed.due, prompt: parsed.prompt, repeat: parsed.repeat }),
+      )
       break
     }
     case 'schedules':
+      if (b.driveFolder && (!b.spreadsheet || !b.driveAccount || googleStatus(app).email !== b.driveAccount))
+        throw Error('Select XLSX and connect Google')
       if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
       if (b.action !== 'toggle' && ((b.mode === 'quick' && (b.url || b.terminal)) || (b.linked && !b.url)))
         throw Error('Select Agent and specify a URL')
@@ -237,7 +275,7 @@ async function action(route: string, b: any) {
       break
     case 'approvals':
       app.approve(uuid.parse(b.id), z.boolean().parse(b.accept))
-      if(b.accept)await deliver(app,b.id)
+      if (b.accept) await deliver(app, b.id)
       break
     case 'delete': {
       const id = uuid.parse(b.id),
@@ -310,10 +348,11 @@ const server = createServer(async (req, res) => {
     if (path === '/healthz') return json({ up: true })
     const route = path.startsWith('/api/personal/') ? path.slice(14) : ''
     const session = req.headers.cookie?.match(/(?:^|; *)raj=([0-9a-f]+)/)?.[1] ?? ''
-    if (route !== 'login' && (sessions.get(session) ?? 0) <= Date.now()) return json({ error: 'Sign in' }, 401)
-    if(req.method==='GET'&&route.startsWith('integrations/google/callback?')){
-      await complete(app,session,new URL(path,'http://localhost').searchParams)
-      res.writeHead(303,{Location:'/','Referrer-Policy':'no-referrer'})
+    if (route !== 'login' && (sessions.get(session) ?? 0) <= Date.now())
+      return json({ error: 'Sign in' }, 401)
+    if (req.method === 'GET' && route.startsWith('integrations/google/callback?')) {
+      await complete(app, session, new URL(path, 'http://localhost').searchParams)
+      res.writeHead(303, { Location: '/', 'Referrer-Policy': 'no-referrer' })
       return res.end()
     }
     if (req.method === 'GET') {
@@ -410,7 +449,7 @@ const server = createServer(async (req, res) => {
       sessions.delete(session)
       return json({ ok: true })
     }
-    if(route==='integrations/google/connect')return json(connect(session))
+    if (route === 'integrations/google/connect') return json(connect(session))
     const resume = /^tasks\/([a-f0-9-]+)\/resume$/.exec(route)
     const decision = /^approvals\/([a-f0-9-]+)\/decision$/.exec(route)
     if (resume) return json(await action('tasks', { action: 'retry', id: resume[1] }))
@@ -443,4 +482,4 @@ setInterval(() => {
   }
 }, 750)
 
-setInterval(()=>void snapshot(app).catch(()=>app.log('backup.failed')),60000)
+setInterval(() => void snapshot(app).catch(() => app.log('backup.failed')), 60000)

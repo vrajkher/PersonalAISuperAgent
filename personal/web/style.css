@@ -352,6 +352,20 @@ aside nav {
 summary {
   overflow-wrap: anywhere;
 }
-.stack { display: grid; gap: 12px; min-width: 0; }
-.job { border-left: 3px solid var(--green); padding: 8px 14px; margin-top: 14px; background: var(--bg); border-radius: 0 10px 10px 0; }
-article, .card, .stack { overflow-wrap: anywhere; }
+.stack {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.job {
+  border-left: 3px solid var(--green);
+  padding: 8px 14px;
+  margin-top: 14px;
+  background: var(--bg);
+  border-radius: 0 10px 10px 0;
+}
+article,
+.card,
+.stack {
+  overflow-wrap: anywhere;
+}

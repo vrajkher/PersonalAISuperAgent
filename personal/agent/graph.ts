@@ -1,42 +1,79 @@
-import {z} from 'zod'
-import type {Personal} from '../runtime.ts'
+import { z } from 'zod'
+import type { Personal } from '../runtime.ts'
 
 export const assignment = z.object({
-  role: z.enum(['research','finance','tax','excel','document','writing','analysis','coding','testing','gmail','calendar','drive']),
+  role: z.enum([
+    'research',
+    'finance',
+    'tax',
+    'excel',
+    'document',
+    'writing',
+    'analysis',
+    'coding',
+    'testing',
+    'gmail',
+    'calendar',
+    'drive',
+  ]),
   job: z.string().trim().min(1).max(1500),
   needs: z.array(z.number().int().min(1).max(12)).max(11).optional(),
 })
 export type Assignment = z.infer<typeof assignment>
 
 // Numbering is stable across revisions. Backward edges make cycles impossible.
-export async function dispatch(app:Personal, task:string, batch:Assignment[], previous:string[],
-  run:(name:string, job:Assignment, dependencies:string[])=>Promise<string>) {
-  const base=previous.length
-  if(base+batch.length>12) throw Error('Assignment limit reached')
-  const jobs=batch.map((job,i)=>{
-    const n=base+i+1
-    const deps=[...new Set(job.needs ?? previous.map((_,k)=>k+1))]
-    if(deps.some(k=>k>=n || k<1)) throw Error('Dependencies must refer to earlier workers')
-    return {...job,n,deps}
+export async function dispatch(
+  app: Personal,
+  task: string,
+  batch: Assignment[],
+  previous: string[],
+  run: (name: string, job: Assignment, dependencies: string[]) => Promise<string>,
+) {
+  const base = previous.length
+  if (base + batch.length > 12) throw Error('Assignment limit reached')
+  const jobs = batch.map((job, i) => {
+    const n = base + i + 1
+    const deps = [...new Set(job.needs ?? previous.map((_, k) => k + 1))]
+    if (deps.some((k) => k >= n || k < 1)) throw Error('Dependencies must refer to earlier workers')
+    return { ...job, n, deps }
   })
-  app.store.atomic(()=>{
-    for(const job of jobs) app.run('insert or replace into agent_plan values(?,?,?,?,?,?)',
-      task,job.n,job.role,job.job,JSON.stringify(job.deps),'waiting')
+  app.store.atomic(() => {
+    for (const job of jobs)
+      app.run(
+        'insert or replace into agent_plan values(?,?,?,?,?,?)',
+        task,
+        job.n,
+        job.role,
+        job.job,
+        JSON.stringify(job.deps),
+        'waiting',
+      )
   })
-  const pending=new Map(jobs.map(j=>[j.n,j]))
-  const results=previous.slice()
-  while(pending.size){
-    const ready=[...pending.values()].filter(j=>j.deps.every(n=>results[n-1]!==undefined))
-    if(!ready.length)throw Error('Unresolved worker dependencies')
-    await Promise.all(ready.map(async j=>{
-      const status=(state:string)=>app.run('update agent_plan set status=? where task=? and n=?',state,task,j.n)
-      status('ready')
-      try {
-        results[j.n-1]=await run('worker-'+j.n,j,j.deps.map(k=>results[k-1]!.slice(-6000)))
-        status('done')
-        pending.delete(j.n)
-      }catch(error){status('failed');throw error}
-    }))
+  const pending = new Map(jobs.map((j) => [j.n, j]))
+  const results = previous.slice()
+  while (pending.size) {
+    const ready = [...pending.values()].filter((j) => j.deps.every((n) => results[n - 1] !== undefined))
+    if (!ready.length) throw Error('Unresolved worker dependencies')
+    await Promise.all(
+      ready.map(async (j) => {
+        const status = (state: string) =>
+          app.run('update agent_plan set status=? where task=? and n=?', state, task, j.n)
+        status('ready')
+        try {
+          results[j.n - 1] = await run(
+            'worker-' + j.n,
+            j,
+            j.deps.map((k) => results[k - 1]!.slice(-6000)),
+          )
+          status('done')
+          pending.delete(j.n)
+        } catch (error) {
+          status('failed')
+          app.run("update agent_plan set status='blocked' where task=? and status='waiting'", task)
+          throw error
+        }
+      }),
+    )
   }
   return results
 }
