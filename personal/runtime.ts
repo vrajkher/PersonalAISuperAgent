@@ -13,7 +13,7 @@ const text = z.string().trim().min(1).max(12000)
 export const settings = z.object({
   mode: z.enum(['off', 'observe', 'auto']).default('observe'),
   paused: z.boolean().default(false),
-  concurrency: z.number().int().min(1).max(4).default(2),
+  concurrency: z.number().int().min(1).max(4).default(4),
   daily: z.number().int().min(0).default(200000),
   monthly: z.number().int().min(0).default(2000000),
   instructions: z.string().max(3000).default(''),
@@ -42,6 +42,7 @@ export const task = z.object({
   private: z.boolean().default(false),
   project: z.string().trim().max(100).default(''),
   team: z.boolean().default(false),
+  priority:z.enum(['normal','high','low']).default('normal'),
   research: z.boolean().default(false),
   spreadsheet: z.boolean().default(false),
   linked: z.boolean().default(false),
@@ -272,11 +273,20 @@ export class Personal {
   }
   pump() {
     expire(this)
+    const timestamp=Date.now()
+    for(const lease of this.all('select * from agent_lease where deadline<? or heartbeat<?',timestamp,timestamp-60000)){
+      const ctrl=this.active.get(lease.task)
+      if(ctrl && !ctrl.signal.aborted){
+        ctrl.abort(Error('Worker lease expired'))
+        this.log('worker.timeout',lease.task)
+      }
+    }
+    if(this.workerCount)this.run('update agent_lease set heartbeat=? where heartbeat<?',timestamp,timestamp-5000)
     const cfg = this.config
     if (cfg.paused) return
     this.due()
     for (const row of this.all(
-      "select a.* from personal_task a where a.status='queued' and not exists (select 1 from personal_task b where b.thread=a.thread and b.source=a.source and b.rowid<a.rowid and b.status in ('working','queued')) order by a.rowid limit ?",
+      "select a.* from personal_task a where a.status='queued' and not exists (select 1 from personal_task b where b.thread=a.thread and b.source=a.source and b.rowid<a.rowid and b.status in ('working','queued')) order by case json_extract(a.input,'$.priority') when 'high' then 0 when 'low' then 2 else 1 end,a.rowid limit ?",
       Math.max(0, cfg.concurrency - this.active.size),
     )) {
       if (!this.active.has(row.id)) void this.work(row).catch(() => this.log('worker.error', row.id))
@@ -297,7 +307,7 @@ export class Personal {
         } else this.log('schedule.ignored', id)
         if (row.due < clock) this.log('schedule.late ' + row.due, row.id)
         let next = row.due
-        const days = spec.repeat === 'weekly' ? 7 : 1
+        const days = spec.repeat === 'custom' ? spec.everyDays : spec.repeat === 'weekly' ? 7 : 1
         if (spec.repeat !== 'once') {
           do {
             next = new Date(Date.parse(next + 'Z') + days * 86400000).toISOString().slice(0, 16)

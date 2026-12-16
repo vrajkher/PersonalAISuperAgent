@@ -50,6 +50,8 @@ function state() {
   return {
     tasks,
     integrations: { ...integrations, sandbox },
+    plans:app.all('select * from agent_plan where task in (select id from personal_task order by rowid desc limit 50) order by rowid desc'),
+    leases:app.all('select * from agent_lease'),
     runs: app.all('select * from agent_run order by rowid desc limit 100'),
     workers: app.all(
       'select id,task,name,role,parent,status,started,ended,error from agent_step order by rowid desc limit 300',
@@ -88,7 +90,8 @@ const schedule = task.extend({
     .string()
     .regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/)
     .refine((s) => new Date(s + 'Z').toISOString().slice(0, 16) === s),
-  repeat: z.enum(['once', 'daily', 'weekly']),
+  repeat: z.enum(['once', 'daily', 'weekly','custom']),
+  everyDays:z.coerce.number().int().min(1).max(365).default(1),
   proactive: z.boolean().default(false),
 })
 let conversions = 0

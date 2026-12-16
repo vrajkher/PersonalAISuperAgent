@@ -257,3 +257,14 @@ it.runIf(!!binary())(
   },
   60000,
 )
+
+import {dispatch} from './agent/graph.ts'
+it('blocks cycles, passes dependency results and accepts new assignments during review',async()=>{
+ const j={role:'analysis' as const,job:'check'}
+ const run=vi.fn(async(name:string,_job:unknown,deps:string[])=>name+deps.join(''))
+ const outputs=await dispatch(app,'plan',[j,{...j,needs:[1]}],[],run)
+ expect(outputs[1]).toBe('worker-2worker-1')
+ expect((await dispatch(app,'plan',[j],outputs,run))[2]).toBe('worker-3worker-1worker-2worker-1')
+ await expect(dispatch(app,'cycle',[{...j,needs:[1]}],[],run)).rejects.toThrow('earlier')
+ await expect(dispatch(app,'large',Array(13).fill(j),[],run)).rejects.toThrow('limit')
+})

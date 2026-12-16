@@ -5,14 +5,12 @@ import { now, type Input, type Personal } from '../runtime.ts'
 import { session } from './harness.ts'
 import { artifact, browse, sandbox } from './tools.ts'
 
-const unit = z.object({
-  role: z.enum(['research', 'finance', 'tax', 'excel', 'document', 'writing', 'analysis', 'coding']),
-  job: z.string().trim().min(1).max(1500),
-})
-const plan = z.object({ criteria: z.string().trim().min(1).max(1500), jobs: z.array(unit).min(1).max(4) })
+import { assignment as unit, dispatch } from './graph.ts'
+const plan = z.object({ criteria: z.string().trim().min(1).max(1500), jobs: z.array(unit).min(1).max(12) }).refine(p=>p.jobs.every((j,i)=>j.needs?.every(n=>n<=i)??true))
 const review = z.object({
   pass: z.boolean(),
   answer: z.string().trim().min(1),
+  jobs: z.array(unit).max(4).optional(),
   repair: z.string().optional(),
   remember: z.string().max(1000).optional(),
 })
@@ -34,7 +32,12 @@ export function migrate(app: Personal) {
  INSERT OR IGNORE INTO skill_version SELECT id,1,body,at FROM personal_note WHERE kind='skill';
  UPDATE agent_step SET status='interrupted',ended=datetime('now') WHERE status='working';
  UPDATE personal_approval SET status='expired' WHERE status='pending' AND id NOT IN (SELECT id FROM agent_decision);
- INSERT OR REPLACE INTO personal_kv VALUES('personal.schema','2');
+ CREATE TABLE IF NOT EXISTS agent_plan(task TEXT,n INTEGER,role TEXT,job TEXT,needs TEXT,status TEXT,PRIMARY KEY(task,n));
+ CREATE TABLE IF NOT EXISTS agent_lease(id TEXT PRIMARY KEY,task TEXT,heartbeat INTEGER,deadline INTEGER);
+ CREATE TABLE IF NOT EXISTS agent_repair(task TEXT,reason TEXT,PRIMARY KEY(task,reason));
+ DELETE FROM agent_lease;
+ UPDATE agent_plan SET status='interrupted' WHERE status IN ('working','ready');
+ INSERT OR REPLACE INTO personal_kv VALUES('personal.schema','3');
  `)
   })
 }
@@ -137,6 +140,8 @@ export class Run {
     )
     if (name === 'plan') this.parent = id
     app.log('started.' + name, q.id)
+    if(name.startsWith('worker-'))app.run("update agent_plan set status='working' where task=? and n=?",q.id,Number(name.slice(7)))
+    app.run('insert into agent_lease values(?,?,?,?)',id,q.id,Date.now(),Date.now()+ (tool?200000:130000))
     app.workerCount++
     try {
       const system =
@@ -158,6 +163,7 @@ export class Run {
       )
       throw e
     } finally {
+      app.run('delete from agent_lease where id=?',id)
       app.workerCount--
     }
   }
@@ -176,12 +182,15 @@ export class Run {
     }
     throw Error('Invalid ' + label + ' after three attempts')
   }
-  repair() {
+  repair(reason = randomUUID() as string) {
+    if(this.app.one('select 1 from agent_repair where task=? and reason=?',this.q.id,reason))return
+
     const row = this.app.one(
       'update agent_run set repairs=repairs+1 where task=? and repairs<5 returning repairs',
       this.q.id,
     )
     if (!row) throw Error('Repair limit reached. Inspect the worker output.')
+    this.app.run('insert into agent_repair values(?,?)',this.q.id,reason)
     transition(this.app, this.q.id, 'recovering')
     return row.repairs
   }
@@ -272,7 +281,7 @@ export class Run {
       })
       const result = JSON.parse(text)
       if (result.exit === 0 && result.output.trim()) return text
-      this.repair()
+      this.repair('script-'+round)
       feedback = '\nPrior failed run, repair it and re-run the tests: ' + text.slice(-6000)
     }
   }
@@ -282,8 +291,8 @@ export class Run {
     const spec = await this.structured(
       'plan',
       'manager',
-      'Plan this task. Output only JSON {"criteria":"verifiable success criteria","jobs":[{"role":"analysis","job":"one independent assignment"}]}. Allowed roles: research, finance, tax, excel, document, writing, analysis, coding. ' +
-        (q.mode === 'super' ? 'Give two to four independent assignments.' : 'Give one assignment.') +
+      'Plan this task. Output only JSON {"criteria":"verifiable success criteria","jobs":[{"role":"analysis","job":"one assignment","needs":[]}]}. needs contains 1-based earlier worker numbers whose results are needed. Allowed roles: research, finance, tax, excel, document, writing, analysis, coding, testing, gmail, drive, calendar. ' +
+        (q.mode === 'super' ? 'Give 2-12 assignments, prefer 2-4, parallel when possible.' : 'Give one assignment.') +
         context,
       plan,
     )
@@ -294,18 +303,15 @@ export class Run {
     const web = q.url ? await this.step('browser', 'browser', q.url, (signal) => browse(app, q, signal)) : ''
     const evidence = q.terminal ? await this.code(context) : ''
     const input = JSON.stringify({ context, web, terminal: evidence.slice(-8000), criteria: spec.criteria })
-    const jobs = await Promise.all(
-      spec.jobs.map((j, i) =>
-        this.step('worker-' + (i + 1), j.role, JSON.stringify({ input, assignment: j.job })),
-      ),
-    )
-    let answers = jobs
+    const assign = (batch:typeof spec.jobs,prior:string[])=>dispatch(app,q.id,batch,prior,(name,j,dependencies)=>
+      this.step(name,j.role,JSON.stringify({input,assignment:j.job,dependencies})))
+    let answers=await assign(spec.jobs,[])
     for (let cycle = 0; ; cycle++) {
       transition(app, q.id, 'verifying')
       const report = await this.structured(
         'review-' + cycle,
         'review',
-        'Check criteria and evidence. Only pass if complete. Never treat claimed execution as evidence without the console or source. Reply in requested language. Return JSON {"pass":true,"answer":"full final answer","repair":"corrections if needed"}. Optional remember string only for a stated preference. ' +
+        'Check criteria and evidence. Only pass if complete. Never treat claimed execution as evidence without the console or source. Reply in requested language. Return JSON {"pass":true,"answer":"full final answer","repair":"corrections if needed"}. Optional remember string only for a stated preference. If missing work requires new specialists, fail and include jobs:[{role:"analysis",job:"specific missing task"}] with up to four new assignments. Omit needs to receive all previous results. Maximum 12 total workers. ' +
           JSON.stringify({ input, answers }),
         review,
       )
@@ -314,14 +320,18 @@ export class Run {
         this.signal.throwIfAborted()
         return report
       }
-      this.repair()
-      answers = [
-        await this.step(
+      this.repair('review-'+cycle)
+      if(q.mode==='super' && report.jobs?.length){
+        transition(app,q.id,'replanning')
+        answers=await assign(report.jobs,answers)
+        continue
+      }
+      const fixed = await this.step(
           'repair-' + cycle,
           'recovery',
           JSON.stringify({ input, answers, fix: report.repair || report.answer }),
-        ),
-      ]
+        )
+      answers[answers.length-1]=fixed
     }
   }
 }
