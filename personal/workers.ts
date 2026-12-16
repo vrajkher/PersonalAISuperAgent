@@ -1,3 +1,4 @@
+import { Run, preferences } from './agent/controller.ts'
 import { randomUUID } from 'node:crypto'
 import { india, type Personal, type Input } from './runtime.ts'
 
@@ -168,25 +169,28 @@ export async function infer(
 }
 
 export async function execute(app: Personal, q: Input, source: string, signal: AbortSignal) {
-  const history = app
-    .all(
-      "select input,result from personal_task where thread=? and source=? and status='done' order by rowid desc limit 5",
-      q.thread,
-      source,
-    )
-    .reverse()
-    .map((r) => [JSON.parse(r.input).prompt, r.result])
-    .flat()
-    .join('\n')
-    .slice(-6000)
-  const preferences = app.all("select title,body from personal_note where kind='memory' order by at desc limit 30")
+  const history = q.private
+    ? ''
+    : app
+        .all(
+          "select input,result from personal_task where thread=? and source=? and status='done' and coalesce(json_extract(input,'$.private'),0)=0 and coalesce(json_extract(input,'$.project'),'')=? order by rowid desc limit 5",
+          q.thread,
+          source,
+          q.project,
+        )
+        .reverse()
+        .map((r) => [JSON.parse(r.input).prompt, r.result])
+        .flat()
+        .join('\n')
+        .slice(-6000)
+  const memories = preferences(app, q)
   const skill = q.skill ? app.one("select body from personal_note where id=? and kind='skill'", q.skill) : null
   const file = q.file ? app.one('select body from personal_search where id=?', q.file) : null
   if ((q.file && !file) || (q.skill && !skill)) throw Error('Missing file or skill')
   const evidence = q.research ? await search(q.prompt, signal) : ''
   const context = JSON.stringify({
     history,
-    preferences: JSON.stringify(preferences).slice(0, 4000),
+    preferences: JSON.stringify(memories).slice(0, 4000),
     skill: skill?.body,
     file:
       file && file.body.length > 24000
@@ -194,7 +198,15 @@ export async function execute(app: Personal, q: Input, source: string, signal: A
         : file?.body,
     evidence,
     request: q.prompt,
+    format: q.spreadsheet
+      ? 'Include a Markdown table in your final answer, with a header row and source column where applicable.'
+      : undefined,
   })
+  if (q.mode !== 'quick') {
+    const report = await new Run(app, q, signal).run(context)
+    if (report.remember) app.suggestions.set(q.id, report.remember)
+    return report.answer
+  }
   const call = (role: Role, extra = '', stream = false) => infer(app, q.id, role, context + extra, signal, stream)
   const role = specialist(q)
   if (!q.team) return call(role, '', true)

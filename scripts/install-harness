@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+npm install --prefix .harness --omit=dev --no-fund --no-audit --save-exact @deepseek-ai/dsh@0.2.1-rc.3

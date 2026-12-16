@@ -16,3 +16,4 @@ __pycache__/
 *.gpg
 local.env*
 .raj-personal/
+.harness/

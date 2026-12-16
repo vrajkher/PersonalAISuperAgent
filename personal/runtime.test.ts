@@ -129,3 +129,9 @@ it('does not expose model output as a command', async () => {
   expect(app.one('select id from personal_file')?.id).toBe(file)
   expect(app.all('select * from personal_approval')).toHaveLength(0)
 })
+it('exports a readable Gujarati workbook without activating formulas', async () => {
+  const buf = await convert('workbook', Buffer.from('|Title|Value|\n|---|---|\n|ગુજરાતી|=1+2|'))
+  const report = (await convert('xlsx', buf)).toString()
+  expect(report).toContain('ગુજરાતી')
+  expect(report).toContain('=1+2')
+}, 20000)

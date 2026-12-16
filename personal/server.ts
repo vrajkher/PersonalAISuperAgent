@@ -1,3 +1,6 @@
+import { binary } from './agent/harness.ts'
+import { sandboxReady } from './agent/tools.ts'
+import { Run, signature, validateNote, expire } from './agent/controller.ts'
 import { createServer } from 'node:http'
 import { readFileSync, mkdirSync } from 'node:fs'
 import { join, extname } from 'node:path'
@@ -21,7 +24,16 @@ const app = new Personal(join(home, 'personal.sqlite'))
 const sessions = new Map<string, number>()
 const tg = !!(env.TELEGRAM_TOKEN && env.TELEGRAM_OWNER?.match(/^[1-9]\d+$/))
 if (tg) void telegram(app, env.TELEGRAM_TOKEN!, env.TELEGRAM_OWNER!)
-const integrations = { deepseek: !!env.DEEPSEEK_API_KEY, telegram: tg, search: !!env.BRAVE_SEARCH_KEY }
+let sandbox = false
+void sandboxReady().then((ok) => {
+  sandbox = ok
+})
+const integrations = {
+  harness: !!binary(),
+  deepseek: !!env.DEEPSEEK_API_KEY,
+  telegram: tg,
+  search: !!env.BRAVE_SEARCH_KEY,
+}
 const mime: Record<string, string> = {
   '/': 'text/html',
   '/app.js': 'text/javascript',
@@ -31,18 +43,34 @@ const mime: Record<string, string> = {
   '/manifest.webmanifest': 'application/manifest+json',
 }
 function state() {
+  expire(app)
   const tasks = app
     .all('select * from personal_task order by rowid desc limit 100')
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
-    integrations,
+    integrations: { ...integrations, sandbox },
+    runs: app.all('select * from agent_run order by rowid desc limit 100'),
+    workers: app.all(
+      'select id,task,name,role,parent,status,started,ended,error from agent_step order by rowid desc limit 300',
+    ),
+    artifacts: app.all('select * from agent_artifact order by rowid desc limit 300'),
+    skills: app.all(
+      'select v.*,m.success,m.failure from skill_version v left join skill_metric m on v.id=m.id join personal_note n on n.id=v.id order by version desc',
+    ),
+    decisions: app.all(
+      "select id,action,status,at from personal_approval where status!='pending' order by rowid desc limit 40",
+    ),
     config: app.config,
     versions: app.all('select * from personal_config order by id desc limit 10'),
-    notes: app.all('select * from personal_note order by rowid desc'),
+    notes: app.all(
+      'select n.*,p.project,p.pinned,p.expires,p.kind category from personal_note n left join agent_profile p on n.id=p.id order by n.rowid desc',
+    ),
     files: app.all('select id,name,at,length(data) bytes from personal_file order by rowid desc'),
     schedules: app.all('select * from personal_schedule order by rowid desc'),
-    approvals: app.all("select * from personal_approval where status='pending' order by rowid desc"),
+    approvals: app.all(
+      "select a.*,d.expires,d.digest from personal_approval a join agent_decision d on a.id=d.id where status='pending' order by a.rowid desc",
+    ),
     events: app.all('select * from personal_event order by seq desc limit 100'),
     usage: app.all('select * from personal_usage order by rowid desc limit 100'),
     totals: app.all(
@@ -67,10 +95,15 @@ let conversions = 0
 async function action(route: string, b: any) {
   switch (route) {
     case 'chat':
+      if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
       return { id: app.submit(task.parse(b)) }
     case 'tasks':
       if (b.action === 'emergency') {
         app.configure({ ...app.config, paused: true })
+        for (const c of app.trials.values()) c.abort()
+        app.run(
+          "update personal_approval set status='cancelled' where action='form' and status in ('pending','approved')",
+        )
         for (const r of app.all("select id from personal_task where status in ('working','queued')"))
           app.control(r.id, 'stop')
       } else app.control(uuid.parse(b.id), z.enum(['stop', 'retry']).parse(b.action))
@@ -78,23 +111,84 @@ async function action(route: string, b: any) {
     case 'settings':
       app.configure(b)
       break
-    case 'memory': {
-      const n = note.parse(b)
-      if (b.id)
-        app.run(
-          "update personal_note set title=?,body=?,at=? where id=? and kind='memory'",
-          n.title,
-          n.body,
-          now(),
-          uuid.parse(b.id),
-        )
-      else app.run("insert into personal_note values(?,'memory',?,?,?)", randomUUID(), n.title, n.body, now())
-      app.log('memory.saved')
+    case 'memory':
+    case 'skills': {
+      const n = note
+        .extend({
+          id: uuid.optional(),
+          project: z.string().trim().max(100).default(''),
+          pinned: z.boolean().default(false),
+          expires: z.string().datetime().optional(),
+          kind: z.enum(['preference', 'project', 'fact', 'procedure', 'error']).default('preference'),
+        })
+        .parse(b)
+      validateNote(n.title + ' ' + n.body)
+      const kind = route === 'memory' ? 'memory' : 'skill'
+      const base = n.id ? app.one('select at from personal_note where id=? and kind=?', n.id, kind)?.at : undefined
+      if (n.id && !base) throw Error('Missing item')
+      if (kind === 'skill') {
+        if (app.trials.size || app.config.paused) throw Error('Skill trial busy or paused')
+        const ctrl = new AbortController(),
+          q = task.parse({ prompt: 'Skill test' })
+        app.trials.set(q.id, ctrl)
+        try {
+          const trial = await new Run(app, q, AbortSignal.any([ctrl.signal, AbortSignal.timeout(240000)])).trial(
+            n.title,
+            n.body,
+          )
+          ctrl.signal.throwIfAborted()
+          app.approval(kind, { ...n, base, trial })
+        } finally {
+          app.trials.delete(q.id)
+        }
+      } else app.approval(kind, { ...n, base })
       break
     }
-    case 'skills':
-      app.approval('skill', note.parse(b))
+    case 'memory/search': {
+      const term = title.parse(b.q)
+      return app.all(
+        "select id,title,body from personal_note where kind='memory' and instr(lower(title||' '||body),lower(?))>0",
+        term,
+      )
+    }
+    case 'browser/request': {
+      const action = z
+        .object({
+          url: z.string().url().startsWith('https://').max(2000),
+          account: title,
+          fields: z.record(z.string().max(100), z.string().max(1000)),
+          nonce: uuid,
+        })
+        .parse(b)
+      validateNote(JSON.stringify(action.fields))
+      return { id: app.approval('form', action) }
+    }
+    case 'browser/consume': {
+      return app.store.atomic(() => {
+        if (app.config.paused) return { status: 'paused' }
+        const id = uuid.parse(b.id)
+        const r = app.one(
+          "select a.*,d.expires,d.digest from personal_approval a join agent_decision d on a.id=d.id where a.id=? and a.action='form'",
+          id,
+        )
+        if (!r || r.expires <= Date.now()) return { status: 'expired' }
+        if (r.status !== 'approved') return { status: r.status }
+        if (signature('form', r.payload) !== r.digest || JSON.stringify(b.action) !== r.payload)
+          throw Error('Approval changed')
+        app.run("update personal_approval set status='sending' where id=?", id)
+        app.log('form.authorized', id)
+        return { status: 'authorized' }
+      })
+    }
+    case 'browser/result': {
+      const status = z.enum(['sent', 'unknown']).parse(b.status)
+      app.run(
+        "update personal_approval set status=? where id=? and action='form' and status='sending'",
+        status,
+        uuid.parse(b.id),
+      )
       break
+    }
     case 'plan-schedule': {
       const request = z.string().trim().min(1).max(1500).parse(b.request)
       const result = await infer(
@@ -112,6 +206,9 @@ async function action(route: string, b: any) {
       break
     }
     case 'schedules':
+      if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
+      if (b.action !== 'toggle' && ((b.mode === 'quick' && (b.url || b.terminal)) || (b.linked && !b.url)))
+        throw Error('Select Agent and specify a URL')
       if (b.action === 'toggle')
         app.run('update personal_schedule set enabled=1-enabled where id=?', uuid.parse(b.id))
       else app.approval('schedule', schedule.parse(b))
@@ -127,7 +224,7 @@ async function action(route: string, b: any) {
           ? app.one('select name from personal_file where id=?', id)
           : kind === 'schedule'
             ? app.one('select data from personal_schedule where id=?', id)
-            : app.one('select title,body from personal_note where id=? and kind=?', id, kind)
+            : app.one('select title,body,at from personal_note where id=? and kind=?', id, kind)
       if (!row) throw Error('Missing item')
       app.approval('delete', { kind, id, ...row })
       break
@@ -135,6 +232,11 @@ async function action(route: string, b: any) {
     case 'knowledge': {
       const name = title.parse(b.name).replace(/[\\/\x00-\x1f]/g, '_')
       const kind = extname(name).slice(1).toLowerCase()
+      if (kind === 'zip') {
+        const zip = Buffer.from(z.string().parse(b.data), 'base64')
+        if (zip.length > 10485760 || zip.readUInt32LE() !== 0x04034b50) throw Error('Invalid project ZIP')
+        return { id: app.file(name, zip, 'Project ZIP. Extract only in the offline sandbox.') }
+      }
       if (!['txt', 'md', 'csv', 'pdf', 'xlsx', 'docx', 'jpg', 'jpeg', 'png'].includes(kind))
         throw Error('Unsupported file type')
       const buf = Buffer.from(z.string().parse(b.data), 'base64')
@@ -187,6 +289,48 @@ const server = createServer(async (req, res) => {
     const session = req.headers.cookie?.match(/(?:^|; *)raj=([0-9a-f]+)/)?.[1] ?? ''
     if (route !== 'login' && (sessions.get(session) ?? 0) <= Date.now()) return json({ error: 'Sign in' }, 401)
     if (req.method === 'GET') {
+      if (route === 'skills/versions') return json(state().skills)
+      if (route === 'browser/sessions')
+        return json(app.all("select task,id,status,started,ended from agent_step where role='browser'"))
+      const match = /^tasks\/([a-f0-9-]+)\/(plan|steps|artifacts|events)$/.exec(route)
+      if (match) {
+        const id = uuid.parse(match[1])
+        if (match[2] === 'artifacts')
+          return json(
+            app.all(
+              'select f.id,f.name from agent_artifact a join personal_file f on f.id=a.file where a.task=?',
+              id,
+            ),
+          )
+        if (match[2] === 'plan')
+          return json(
+            app.one(
+              "select result from agent_step where task=? and role='manager' and status='done' order by rowid desc limit 1",
+              id,
+            ) ?? {},
+          )
+        if (match[2] === 'events') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
+          let cursor = Number(req.headers['last-event-id'] || 0)
+          const poll = () => {
+            if ((sessions.get(session) ?? 0) <= Date.now()) return res.end()
+            for (const e of app.all(
+              'select * from personal_event where ref=? and seq>? order by seq limit 100',
+              id,
+              cursor,
+            )) {
+              cursor = e.seq
+              res.write('id: ' + cursor + '\ndata: ' + JSON.stringify(e) + '\n\n')
+            }
+            res.write(': alive\n\n')
+          }
+          poll()
+          const timer = setInterval(poll, 2000)
+          res.once('close', () => clearInterval(timer))
+          return
+        }
+        return json(app.all('select * from agent_step where task=? order by rowid', id))
+      }
       if (route === 'state') return json(state())
       if (route.startsWith('files/')) {
         const file = app.one('select * from personal_file where id=?', uuid.parse(route.slice(6)))
@@ -238,13 +382,18 @@ const server = createServer(async (req, res) => {
       sessions.delete(session)
       return json({ ok: true })
     }
+    const resume = /^tasks\/([a-f0-9-]+)\/resume$/.exec(route)
+    const decision = /^approvals\/([a-f0-9-]+)\/decision$/.exec(route)
+    if (resume) return json(await action('tasks', { action: 'retry', id: resume[1] }))
+    if (decision) return json(await action('approvals', { id: decision[1], accept: body.accept }))
+    if (route === 'system/emergency-stop') return json(await action('tasks', { action: 'emergency' }))
     json(await action(route, body))
   } catch (e) {
     json(
       {
         error:
           e instanceof Error &&
-          /^(Unsupported|No readable|File too|Document processor|Already handled|Invalid transition)/.test(
+          /^(Set DEEPSEEK_API_KEY|Harness unavailable|Skill trial|Token budget|Sensitive information|Select Agent|Unsupported|No readable|File too|Document processor|Already handled|Invalid transition)/.test(
             e.message,
           )
             ? e.message

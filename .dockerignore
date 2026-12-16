@@ -8,3 +8,9 @@
 !skills/**
 !prompts/**
 !LICENSE
+
+!services/browser/**
+!scripts/install-harness
+
+**/__pycache__
+**/*.pyc

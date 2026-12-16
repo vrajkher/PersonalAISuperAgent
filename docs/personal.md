@@ -20,9 +20,9 @@ Do not expose the developer profile or bind the personal HTTP service directly t
 |---|---|---|
 | Intake, eval, decisions, tickets, inputs, assignments, reports | Same Engine and SQLite Store. Authenticated owner requests use direct acceptance. | Original routing, mandates and subscription rules |
 | Context | Last five completed turns per conversation, up to 6000 characters | DSH Sessions, subscriptions, follow-ups and hand-back |
-| Workers | 1–4 concurrent requests, fixed prompt specialists and optional three-step review | Harness workers, shell, worktrees, subagents and jobs |
+| Workers | [V2 Harness workers](v2.md), configurable parallelism, checkpoints and review | Harness workers, shell, worktrees, subagents and jobs |
 | Proactive work | Owner-approved schedules. Off skips suggestions, Observe puts them in approvals, Auto runs them | Original rule evaluator and allowlists |
-| Interruptions | Queued jobs survive. Interrupted work fails for manual retry. Uncertain Telegram sends are marked unknown. | Original effect queue, retries and resume |
+| Interruptions | Queued jobs survive. Non-private Agent and Super Agent tasks resume within their deadlines. Other interrupted work needs manual retry. Uncertain Telegram sends are marked unknown. | Original effect queue, retries and resume |
 | Messages | Personal Web and optional Telegram private text chat | GitHub, issues, PRs, CI and optional Feishu |
 | Supervision | Task list, partial output, settings versions, skills, history, approvals, usage | All original panels, role prompts and management API |
 
@@ -30,8 +30,8 @@ For a regression run execute both checks in the README. For a live smoke test si
 
 ## Inputs and limits
 
-- Optional TELEGRAM_TOKEN and TELEGRAM_OWNER enable long polling. Do not run another consumer. The bot answers the initiating owner chat only. Scheduled output remains in Tasks. No third-party sends, merge, shell or payment operation is available in personal mode.
-- BRAVE_SEARCH_KEY enables explicit web snippet searches. Verify any legal, financial or tax advice against dated authoritative sources. The model cannot browse arbitrary pages or run generated code.
+- Optional TELEGRAM_TOKEN and TELEGRAM_OWNER enable long polling. Do not run another consumer. The bot answers the initiating owner chat only. Scheduled output remains in Tasks. Use /agent or /super before the prompt for Harness mode. Set TELEGRAM_APPROVAL_ALERTS=1 for optional notices. Approve actions in the dashboard.
+- BRAVE_SEARCH_KEY enables explicit web snippet searches. Verify any legal, financial or tax advice against dated authoritative sources. For the separate URL reader, assisted forms and optional offline sandbox see [V2](v2.md).
 - Files up to 10 MiB are stored locally with an FTS5 index. Select a file to send its extracted text with a task. Long text is excerpted to its first 20000 and last 4000 characters. Excel reads cached values. Sums include numeric identifiers and subtotal rows. OCR processes standalone JPG and PNG images. Scanned PDFs require external OCR. Do not open untrusted files outside an isolated deployment.
 - A memory change affects future requests. Conversation history, old approvals, provider copies and backups may retain previously disclosed data. Start a new chat for a fresh context. Reusable skills require review. Saving a response as a skill creates an editable draft. The model cannot edit security controls.
 - Schedules use India time. Missed occurrences coalesce into one late run. Pause holds dispatch. Emergency stop cancels queued and working tasks. Completed or already transmitted requests cannot be recalled. Stop service before restoring. Review pending tasks and schedules before enabling paid keys after recovery.
@@ -47,7 +47,7 @@ python3 personal/backup.py backup ~/.raj-personal/personal.sqlite ~/backups/raj-
 python3 personal/backup.py restore ~/recovery/personal.sqlite ~/backups/raj-2026-01-01.gpg
 ```
 
-Restore to a fresh path. Verify integrity, set RAJ_HOME to the recovered directory and restart. Never commit backups, runtime data or keys.
+The archive covers SQLite. Secure the separate sessions directory and local credentials independently. Restore to a fresh path. Verify integrity, set RAJ_HOME to the recovered directory and restart. Never commit backups, runtime data or keys.
 
 ## Local verification
 

@@ -11,7 +11,8 @@ export function acceptTelegram(app: Personal, u: any, owner: string) {
       m.text?.trim() &&
       m.text.length <= 12000
     ) {
-      const input = task.parse({ prompt: m.text })
+      const match = /^\/(agent|super)\s+([\s\S]+)/.exec(m.text)
+      const input = task.parse({ prompt: match?.[2]?.trim() || m.text, mode: match?.[1] || 'quick' })
       app.submit({ ...input, id: stable('event', String(u.update_id)), thread: stable('chat', owner) }, 'telegram')
     }
     app.run("insert or replace into personal_kv values('offset',?)", String(u.update_id + 1))
@@ -42,6 +43,21 @@ export async function telegram(app: Personal, token: string, owner: string) {
       const offset = Number(app.one("select value from personal_kv where id='offset'")?.value ?? 0)
       const updates = await call('getUpdates', { offset, timeout: 5, allowed_updates: ['message'] })
       for (const u of updates) acceptTelegram(app, u, owner)
+      if (process.env.TELEGRAM_APPROVAL_ALERTS === '1') {
+        for (const a of app.all(
+          "select id from personal_approval where status='pending' and not exists (select 1 from personal_kv where id='notified:'||personal_approval.id)",
+        )) {
+          app.run('insert into personal_kv values(?,?)', 'notified:' + a.id, 'queued')
+          try {
+            await call('sendMessage', {
+              chat_id: owner,
+              text: 'RAJ · Review a pending request in the private Web App → Approvals.',
+            })
+          } catch {
+            app.log('telegram.approval-unknown', a.id)
+          }
+        }
+      }
       for (const row of app.all("select * from personal_task where delivery='pending'")) {
         if (app.config.paused) break
         app.run("update personal_task set delivery='sending' where id=?", row.id)

@@ -334,3 +334,21 @@ a {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.tools {
+  width: 100%;
+  font-size: 14px;
+  color: var(--muted);
+}
+.tools input:not([type='checkbox']) {
+  width: 100%;
+  margin: 8px 0;
+}
+.tools summary {
+  padding: 6px 0;
+}
+aside nav {
+  flex-shrink: 0;
+}
+summary {
+  overflow-wrap: anywhere;
+}

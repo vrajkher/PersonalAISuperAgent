@@ -1,3 +1,5 @@
+import { migrate, transition, propose, signature, expire, validateNote } from './agent/controller.ts'
+import { dirname, resolve } from 'node:path'
 import { Store } from '../src/app/store.ts'
 import { Engine, key } from '../src/core/index.ts'
 import { randomUUID } from 'node:crypto'
@@ -29,19 +31,37 @@ export const task = z.object({
   prompt: text,
   file: z.string().uuid().optional(),
   skill: z.string().uuid().optional(),
+  mode: z.enum(['quick', 'agent', 'super']).default('quick'),
+  url: z
+    .string()
+    .url()
+    .max(2000)
+    .refine((s) => s.startsWith('https://'))
+    .optional(),
+  terminal: z.boolean().default(false),
+  private: z.boolean().default(false),
+  project: z.string().trim().max(100).default(''),
   team: z.boolean().default(false),
   research: z.boolean().default(false),
+  spreadsheet: z.boolean().default(false),
+  linked: z.boolean().default(false),
   pdf: z.boolean().default(false),
 })
 export type Input = z.infer<typeof task>
 export type Row = Record<string, any>
 export type Source = 'web' | 'telegram' | 'schedule'
 export class Personal {
+  workerCount = 0
+  suggestions = new Map<string, string>()
+  drafts = new Map<string, Row>()
+  trials = new Map<string, AbortController>()
+  home: string
   store: Store
   engine: Engine
   active = new Map<string, AbortController>()
   partial = new Map<string, string>()
   constructor(path: string) {
+    this.home = dirname(resolve(path))
     this.store = new Store(path)
     this.store.db.exec(`
     CREATE TABLE IF NOT EXISTS personal_config(id INTEGER PRIMARY KEY, data TEXT, at TEXT);
@@ -57,6 +77,7 @@ export class Personal {
     UPDATE personal_approval SET status='unknown' WHERE status='sending';
     UPDATE personal_task SET delivery='unknown' WHERE delivery='sending';
    `)
+    migrate(this)
     this.engine = new Engine({
       repo: this.store,
       scope: { scope: () => ({ listened: true, observed: false }) },
@@ -76,8 +97,14 @@ export class Personal {
       outbox: { send() {}, withdraw() {}, status: () => undefined },
       emit: (e) => this.log(e.type, String('ticketId' in e.data ? e.data.ticketId : '')),
     })
-    for (const row of this.all("select * from personal_task where status='working'"))
+    for (const row of this.all("select * from personal_task where status='working'")) {
       this.finish(row, 'failed', 'Interrupted. Review before retrying.')
+      const run = this.one('select * from agent_run where task=?', row.id)
+      if (run && run.deadline > Date.now() && !JSON.parse(row.input).private) {
+        this.control(row.id, 'retry')
+        this.log('checkpoint.resume', row.id)
+      }
+    }
   }
   run(sql: string, ...args: any[]) {
     return this.store.db.prepare(sql).run(...args)
@@ -101,10 +128,20 @@ export class Personal {
     this.log('settings.saved')
   }
   submit(input: Input, source: Source = 'web') {
+    if (this.one('select id from personal_task where id=?', input.id)) return input.id
+    if (input.linked && !input.url) throw Error('Select Agent and add a public URL')
+    if (input.terminal && process.env.RAJ_SANDBOX !== '1') throw Error('Unsupported terminal on this host')
+    if (input.mode === 'quick' && (input.terminal || input.url))
+      throw Error('Select Agent or Super Agent for tools')
     const { id, prompt, thread } = input
     return this.store.atomic(() => {
-      const existing = this.one('select * from personal_task where id=?', id)
-      if (existing) return existing.id
+      if (
+        input.file &&
+        this.one("select name from personal_file where id=? and lower(name) like '%.zip'", input.file) &&
+        !input.terminal
+      )
+        throw Error('Select Agent and enable the offline sandbox for ZIP projects')
+
       const at = now()
       // One execution thread per request. Conversation context is scoped to the source and chat.
       this.engine.receive({
@@ -134,6 +171,7 @@ export class Personal {
         JSON.stringify(input),
         at,
       )
+      if (input.mode !== 'quick') this.run("insert into agent_run values(?,'queued',?,0,0)", id, Date.now())
       return id
     })
   }
@@ -143,21 +181,49 @@ export class Personal {
       if (!row) throw Error('No such task')
       if (action === 'retry' && row.status === 'failed') {
         this.engine.retryTicket(row.ticket)
+        this.run(
+          "update agent_run set phase='queued',deadline=case when deadline<? then 0 else deadline end where task=?",
+          Date.now(),
+          id,
+        )
         this.run("update personal_task set status='queued',result='',delivery='' where id=?", id)
       } else if (action === 'stop' && ['queued', 'working', 'failed'].includes(row.status)) {
         this.engine.stopTicket(row.ticket)
+        transition(this, id, 'stopped')
         this.run("update personal_task set status='stopped' where id=?", id)
         this.active.get(id)?.abort()
       } else throw Error('Invalid transition')
     })
   }
-  finish(row: Row, status: 'done' | 'failed', result: string, report?: Buffer) {
+  finish(row: Row, status: 'done' | 'failed', result: string, report?: Buffer, spreadsheet?: Buffer) {
     this.store.atomic(() => {
       if (this.one('select status from personal_task where id=?', row.id)?.status !== 'working') return
       this.engine.report(row.ticket, {
         state: status === 'done' ? 'ready' : 'failed',
         summary: result.slice(0, 2000),
       })
+      const spec = JSON.parse(row.input)
+      if (spec.mode === 'agent' || spec.mode === 'super') {
+        transition(this, row.id, status === 'done' ? 'completed' : status)
+        if (status === 'done') propose(this, spec, this.suggestions.get(row.id))
+      }
+      if (spec.skill) {
+        const column = status === 'done' ? 'success' : 'failure'
+        this.run(
+          'insert into skill_metric(id,' +
+            column +
+            ') values(?,1) on conflict(id) do update set ' +
+            column +
+            '=' +
+            column +
+            '+1',
+          spec.skill,
+        )
+      }
+      if (spreadsheet) {
+        const file = this.file('Report-' + row.id.slice(0, 8) + '.xlsx', spreadsheet, result)
+        this.run('insert into agent_artifact values(?,?,?)', row.id, file, now())
+      }
       if (report) this.file('Report-' + row.id.slice(0, 8) + '.pdf', report, result, row.id)
       this.run(
         'update personal_task set status=?,result=?,delivery=? where id=?',
@@ -171,6 +237,10 @@ export class Personal {
   async work(row: Row) {
     const ctrl = new AbortController()
     this.active.set(row.id, ctrl)
+    const run = this.one('select * from agent_run where task=?', row.id)
+    const deadline = run?.deadline || Date.now() + 1800000
+    if (run) this.run('update agent_run set deadline=? where task=?', deadline, row.id)
+    const timer = setTimeout(() => ctrl.abort(Error('Task timeout')), Math.max(0, deadline - Date.now()))
     try {
       this.store.atomic(() => {
         const t = this.store.tickets.get(row.ticket)!
@@ -185,15 +255,23 @@ export class Personal {
       const input = task.parse(JSON.parse(row.input))
       const result = await execute(this, input, row.source, ctrl.signal)
       const pdf = input.pdf ? await convert('report', Buffer.from(result)) : undefined
-      this.finish(row, 'done', result, pdf)
+      ctrl.signal.throwIfAborted()
+      const spreadsheet = input.spreadsheet ? await convert('workbook', Buffer.from(result)) : undefined
+      ctrl.signal.throwIfAborted()
+      this.finish(row, 'done', result, pdf, spreadsheet)
     } catch (e) {
       this.finish(row, 'failed', e instanceof Error ? e.message.slice(0, 250) : 'Worker failed')
     } finally {
+      clearTimeout(timer)
+      ctrl.abort()
+      this.suggestions.delete(row.id)
+      this.drafts.delete(row.id)
       this.active.delete(row.id)
       this.partial.delete(row.id)
     }
   }
   pump() {
+    expire(this)
     const cfg = this.config
     if (cfg.paused) return
     this.due()
@@ -241,26 +319,82 @@ export class Personal {
     return id
   }
   approval(action: string, payload: unknown) {
-    const id = randomUUID()
-    this.run("insert into personal_approval values(?,?,?,'pending',?)", id, action, JSON.stringify(payload), now())
-    return id
+    return this.store.atomic(() => {
+      const id = randomUUID(),
+        data = JSON.stringify(payload)
+      this.run("insert into personal_approval values(?,?,?,'pending',?)", id, action, data, now())
+      this.run('insert into agent_decision values(?,?,?)', id, signature(action, data), Date.now() + 900000)
+      this.log('approval.requested', id)
+      return id
+    })
   }
   approve(id: string, accept: boolean) {
+    expire(this)
     this.store.atomic(() => {
       const row = this.one("select * from personal_approval where id=? and status='pending'", id)
       if (!row) throw Error('Already handled')
+      if (
+        this.one('select digest from agent_decision where id=?', id)?.digest !== signature(row.action, row.payload)
+      )
+        throw Error('Approval changed')
       const p = JSON.parse(row.payload)
       if (accept) {
+        if (row.action === 'skill' && !p.trial?.reason) throw Error('Skill trial required')
         if (row.action === 'delete') {
           if (p.kind === 'file') {
             this.run('delete from personal_search where id=?', p.id)
             this.run('delete from personal_file where id=?', p.id)
+            this.run(
+              "delete from agent_step where role in ('browser','terminal') and task in (select task from agent_artifact where file=?)",
+              p.id,
+            )
+            this.run('delete from agent_artifact where file=?', p.id)
           } else if (p.kind === 'schedule') this.run('delete from personal_schedule where id=?', p.id)
-          else this.run('delete from personal_note where id=? and body=?', p.id, p.body)
+          else {
+            const note = this.one('select * from personal_note where id=? and body=?', p.id, p.body)
+            if (!note || p.at !== note.at) throw Error('Item has changed')
+            this.run('delete from personal_note where id=?', p.id)
+            this.run('delete from agent_profile where id=?', p.id)
+            this.run('delete from skill_version where id=?', p.id)
+            this.run('delete from skill_metric where id=?', p.id)
+          }
         } else if (row.action === 'suggest') this.submit(task.parse(p))
-        else if (row.action === 'skill')
-          this.run("insert into personal_note values(?,'skill',?,?,?)", id, p.title, p.body, now())
-        else if (row.action === 'schedule')
+        else if (row.action === 'skill' || row.action === 'memory') {
+          validateNote(p.title + ' ' + p.body)
+          const target = p.id || id
+          if (p.id) {
+            const changes = this.run(
+              'update personal_note set title=?,body=?,at=? where id=? and kind=? and at=?',
+              p.title,
+              p.body,
+              now(),
+              target,
+              row.action,
+              p.base,
+            )
+            if (!changes.changes) throw Error('Item has changed')
+          } else
+            this.run('insert into personal_note values(?,?,?,?,?)', target, row.action, p.title, p.body, now())
+          if (row.action === 'skill') {
+            this.run(
+              'insert into skill_version select ?,coalesce(max(version),0)+1,?,? from skill_version where id=?',
+              target,
+              p.body,
+              now(),
+              target,
+            )
+          } else
+            this.run(
+              'insert or replace into agent_profile values(?,?,?,?,?)',
+              target,
+              p.project || '',
+              Number(!!p.pinned),
+              p.expires || null,
+              p.kind || 'preference',
+            )
+        } else if (row.action === 'form') {
+          this.log('form.approved', id)
+        } else if (row.action === 'schedule')
           this.run('insert into personal_schedule values(?,?,?,1)', id, row.payload, p.due)
         else throw Error('Unknown action')
       }

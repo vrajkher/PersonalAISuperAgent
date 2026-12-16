@@ -15,9 +15,24 @@ const pages = [
   'Activity',
   'Usage',
   'Settings',
+  'Workers',
+  'Projects',
 ]
-const names = ['ચેટ', 'કામ', 'ફાઇલો', 'યાદો', 'કૌશલ્ય', 'સમયપત્રક', 'મંજૂરી', 'પ્રવૃત્તિ', 'વપરાશ', 'સેટિંગ્સ']
-const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙']
+const names = [
+  'ચેટ',
+  'કામ',
+  'ફાઇલો',
+  'યાદો',
+  'કૌશલ્ય',
+  'સમયપત્રક',
+  'મંજૂરી',
+  'પ્રવૃત્તિ',
+  'વપરાશ',
+  'સેટિંગ્સ',
+  'વર્કર્સ',
+  'પ્રોજેક્ટ',
+]
+const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙', '◈', '▧']
 const date = (s: string) =>
   new Date(s).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
 const button = (s: string, fn: () => void) => (
@@ -34,6 +49,8 @@ function App() {
     [thread, chat] = useState(crypto.randomUUID()),
     [prompt, write] = useState(''),
     [filter, find] = useState('')
+  const [mode, choose] = useState('quick')
+  const [details, inspect] = useState<R[]>([])
   const [found, results] = useState<R[]>([]),
     [file, select] = useState(''),
     [draft, edit] = useState<R>({}),
@@ -146,14 +163,24 @@ function App() {
   }
   const actions = (r: R) => (
     <div className="line">
-      {badges(r.status)}
+      {badges(data.runs.find((run: R) => run.task === r.id)?.phase || r.status)}
+      {r.input.mode &&
+        r.input.mode !== 'quick' &&
+        button(l('Steps', 'પગલાં'), async () => {
+          try {
+            inspect(await api('tasks/' + r.id + '/steps'))
+            open(10)
+          } catch {
+            err('Steps unavailable')
+          }
+        })}
       <small>{date(r.at)} IST</small>
       {['working', 'queued', 'failed'].includes(r.status) &&
         button(r.status === 'failed' ? 'Retry' : 'Stop', () =>
           send('tasks', { id: r.id, action: r.status === 'failed' ? 'retry' : 'stop' }),
         )}
       {files
-        .filter((f: R) => f.id === r.id)
+        .filter((f: R) => f.id === r.id || data.artifacts.some((a: R) => a.task === r.id && a.file === f.id))
         .map((f: R) => (
           <span key={f.id}>{download(f)}</span>
         ))}
@@ -161,6 +188,15 @@ function App() {
   )
   const options = (
     <div className="line">
+      <select aria-label="Execution mode" name="mode" value={mode} onChange={(e) => choose(e.target.value)}>
+        <option value="quick">{l('Quick chat', 'ઝડપી ચેટ')}</option>
+        <option value="agent" disabled={!integrations.harness}>
+          {l('Agent', 'એજન્ટ')}
+        </option>
+        <option value="super" disabled={!integrations.harness}>
+          {l('Super Agent', 'સુપર એજન્ટ')}
+        </option>
+      </select>
       <select aria-label="Document" name="file" value={file} onChange={(e) => select(e.target.value)}>
         <option value="">{l('Attach file', 'ફાઇલ જોડો')}</option>
         {files.map((f: R) => (
@@ -179,18 +215,52 @@ function App() {
             </option>
           ))}
       </select>
-      {['team', 'research', 'pdf'].map((n, i) => (
-        <label key={n}>
-          <input type="checkbox" disabled={i === 1 && !integrations.search} name={n} />
-          {[l('Team', 'ટીમ'), l('Web search', 'શોધ'), 'PDF'][i]}
+      {['team', 'research', 'pdf', 'spreadsheet'].map((n, i) =>
+        i === 0 && mode !== 'quick' ? null : (
+          <label key={n}>
+            <input type="checkbox" disabled={i === 1 && !integrations.search} name={n} />
+            {[l('Team', 'ટીમ'), l('Web search', 'શોધ'), 'PDF', 'XLSX'][i]}
+          </label>
+        ),
+      )}
+      <details className="tools">
+        <summary>{l('Project, privacy and tools', 'પ્રોજેક્ટ, ગોપનીયતા અને સાધનો')}</summary>
+        <input name="project" maxLength={100} placeholder={l('Project name', 'પ્રોજેક્ટનું નામ')} />
+        <label>
+          <input type="checkbox" name="private" />
+          {l(
+            'Skip memory and prior chat. Task history is still stored.',
+            'મેમરી અને જૂની ચેટ વાપરશો નહીં. કામનો રેકોર્ડ રહેશે.',
+          )}
         </label>
-      ))}
+        {mode !== 'quick' && (
+          <>
+            <input type="url" placeholder="https://… · public page or PDF" name="url" />
+            <label>
+              <input type="checkbox" name="linked" />
+              {l('Read up to 3 linked PDFs on the same host', 'આ જ સાઇટની ૩ PDF સુધી વાંચો')}
+            </label>
+            <label>
+              <input type="checkbox" name="terminal" disabled={!integrations.sandbox} />
+              {l('Run code in offline sandbox', 'અલગ વાતાવરણમાં કોડ ચલાવો')}
+            </label>
+            {!integrations.sandbox && (
+              <small>{l('Terminal unavailable on this host', 'આ સર્વર પર ટર્મિનલ ઉપલબ્ધ નથી')}</small>
+            )}
+          </>
+        )}
+      </details>
     </div>
   )
   const flags = (b: R) => ({
     ...b,
     file: b.file || undefined,
     skill: b.skill || undefined,
+    spreadsheet: !!b.spreadsheet,
+    linked: !!b.linked,
+    terminal: !!b.terminal,
+    private: !!b.private,
+    url: b.url || undefined,
     team: !!b.team,
     research: !!b.research,
     pdf: !!b.pdf,
@@ -260,8 +330,8 @@ function App() {
                   <h1>{l('What are we working on?', 'આજે શું કામ કરીએ?')}</h1>
                   <p>
                     {l(
-                      'Ask in Gujarati or English. Choose Team for planning, drafting and review.',
-                      'ગુજરાતી અથવા અંગ્રેજીમાં પૂછો. પ્લાન, ડ્રાફ્ટ અને સમીક્ષા માટે ટીમ પસંદ કરો.',
+                      'Quick chat for questions. Super Agent plans, runs parallel workers and checks the result.',
+                      'સુપર એજન્ટ કામ વહેંચે છે, એકસાથે કરાવે છે અને પરિણામ તપાસે છે.',
                     )}
                   </p>
                 </div>
@@ -347,7 +417,7 @@ function App() {
           )}
           {page === 2 && (
             <>
-              <p>PDF · XLSX · DOCX · CSV · TXT · MD · JPG · PNG · 10 MB</p>
+              <p>PDF · XLSX · DOCX · CSV · TXT · MD · JPG · PNG · ZIP · 10 MB</p>
               <input
                 type="file"
                 onChange={(e) => {
@@ -388,18 +458,27 @@ function App() {
             <>
               <p>
                 {page === 3
-                  ? 'Saved preferences go into each new request. Keep secrets out.'
-                  : 'Review new skills in Approvals before use.'}
+                  ? 'Approved preferences are used in matching projects. Keep secrets out.'
+                  : 'Submitting runs a paid synthetic trial with DeepSeek. Check its result in Approvals before activation.'}
               </p>
               <form
                 className="card"
                 key={draft.id ?? page}
                 onSubmit={form((b, f) =>
-                  send(page === 3 ? 'memory' : 'skills', { ...b, id: draft.id }, () => {
-                    f.reset()
-                    edit({})
-                    if (page === 4) open(6)
-                  }),
+                  send(
+                    page === 3 ? 'memory' : 'skills',
+                    {
+                      ...b,
+                      id: draft.id,
+                      pinned: !!b.pinned,
+                      expires: b.expires ? new Date(b.expires).toISOString() : undefined,
+                    },
+                    () => {
+                      f.reset()
+                      edit({})
+                      open(6)
+                    },
+                  ),
                 )}
               >
                 <input name="title" required placeholder="Title" maxLength={120} defaultValue={draft.title} />
@@ -410,15 +489,76 @@ function App() {
                   placeholder="Instructions"
                   defaultValue={draft.body}
                 />
-                <button className="primary">{page === 3 ? 'Save preference' : 'Submit for approval'}</button>
+                {page === 3 && (
+                  <>
+                    <input
+                      name="project"
+                      placeholder="Project (blank for all)"
+                      defaultValue={draft.project || ''}
+                    />
+                    <select name="kind" defaultValue={draft.category || 'preference'}>
+                      {['preference', 'project', 'procedure', 'fact', 'error'].map((x) => (
+                        <option key={x}>{x}</option>
+                      ))}
+                    </select>
+                    <label>
+                      Pin
+                      <input type="checkbox" name="pinned" defaultChecked={!!draft.pinned} />
+                    </label>
+                    <label>
+                      Expires <input type="date" name="expires" defaultValue={draft.expires?.slice(0, 10)} />
+                    </label>
+                  </>
+                )}
+                <button className="primary">
+                  {page === 3 ? 'Review preference' : 'Test and submit for review'}
+                </button>
               </form>
+              <div className="line">
+                <input placeholder="Search" value={filter} onChange={(e) => find(e.target.value)} />
+                {page === 3 &&
+                  button('Export JSON', () => {
+                    const a = document.createElement('a')
+                    a.href = URL.createObjectURL(
+                      new Blob([JSON.stringify(notes.filter((r: R) => r.kind === 'memory'))], {
+                        type: 'application/json',
+                      }),
+                    )
+                    a.download = 'memory.json'
+                    a.click()
+                    URL.revokeObjectURL(a.href)
+                  })}
+              </div>
               {list(
-                notes.filter((n: R) => n.kind === (page === 3 ? 'memory' : 'skill')),
+                notes.filter(
+                  (n: R) =>
+                    JSON.stringify(n).toLowerCase().includes(filter.toLowerCase()) &&
+                    n.kind === (page === 3 ? 'memory' : 'skill'),
+                ),
                 (r) => (
                   <>
                     <strong>{r.title}</strong>
                     <pre>{r.body}</pre>
-                    {page === 3 && button('Edit', () => edit(r))}
+                    <small>
+                      {r.project} {r.pinned ? 'Pinned' : ''} {r.expires ? 'Expires ' + date(r.expires) : ''}
+                    </small>
+                    {button('Edit', () => edit(r))}
+                    {page === 4 && (
+                      <details>
+                        <summary>Versions and usage</summary>
+                        {data.skills
+                          .filter((v: R) => v.id === r.id)
+                          .map((v: R) => (
+                            <div key={v.version}>
+                              v{v.version} · Total runs {v.success || 0} passed, {v.failure || 0} failed
+                              <pre>{v.body}</pre>
+                              {button('Restore…', () =>
+                                send('skills', { id: r.id, title: r.title, body: v.body }, () => open(6)),
+                              )}
+                            </div>
+                          ))}
+                      </details>
+                    )}
                     {del(r.kind, r.id)}
                   </>
                 ),
@@ -469,7 +609,7 @@ function App() {
           {page === 6 &&
             list(approvals, (r) => (
               <>
-                <strong>{r.action}</strong>
+                <strong>{r.action}</strong> · <small>Expires {date(new Date(r.expires).toISOString())} IST</small>
                 <pre>{JSON.stringify(JSON.parse(r.payload), null, 2)}</pre>
                 {[true, false].map((accept) => (
                   <button key={String(accept)} onClick={() => send('approvals', { id: r.id, accept })}>
@@ -478,6 +618,81 @@ function App() {
                 ))}
               </>
             ))}
+          {page === 6 && (
+            <details>
+              <summary>Decision history</summary>
+              {list(data.decisions, (d: R) => (
+                <>
+                  {d.action} · {d.status} · {date(d.at)}
+                </>
+              ))}
+            </details>
+          )}
+          {page === 10 && (
+            <>
+              <div className="line">
+                {badges(
+                  data.workers.filter((w: R) => w.status === 'working').length +
+                    ' / ' +
+                    config.concurrency +
+                    ' slots',
+                )}
+                {button(l('Emergency stop', 'બધું રોકો'), () => send('system/emergency-stop', {}))}
+              </div>
+              {details.length > 0 && (
+                <>
+                  <h2>Step results</h2>
+                  {button('Close', () => inspect([]))}
+                  {list(details, (r: R) => (
+                    <details>
+                      <summary>
+                        {r.name} · {r.status}
+                      </summary>
+                      <pre>{r.result || r.error}</pre>
+                    </details>
+                  ))}
+                </>
+              )}
+              <h2>{l('Worker timeline', 'વર્કરનો ઇતિહાસ')}</h2>
+              {list(data.workers, (w: R) => (
+                <>
+                  <div className="line">
+                    <strong>
+                      {w.name} · {w.role}
+                    </strong>
+                    {badges(w.status)}
+                  </div>
+                  <small>
+                    {date(w.started)} IST ·{' '}
+                    {w.ended ? ((Date.parse(w.ended) - Date.parse(w.started)) / 1000).toFixed(1) + ' s' : '…'} ·{' '}
+                    {w.id}
+                  </small>
+                  <p>{tasks.find((t: R) => t.id === w.task)?.input.prompt}</p>
+                  {w.error && <pre>{w.error}</pre>}
+                  {button('Inspect task', async () => {
+                    try {
+                      inspect(await api('tasks/' + w.task + '/steps'))
+                      window.scrollTo(0, 0)
+                    } catch {
+                      err('Steps unavailable')
+                    }
+                  })}
+                </>
+              ))}
+            </>
+          )}
+          {page === 11 &&
+            list(
+              tasks.filter((r: R) => r.input.project),
+              (r) => (
+                <>
+                  <strong>{r.input.project}</strong>
+                  <p>{r.input.prompt}</p>
+                  {actions(r)}
+                  {button('Open', () => openChat(r))}
+                </>
+              ),
+            )}
           {page === 7 &&
             list(events, (r) => (
               <>

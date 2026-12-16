@@ -33,10 +33,28 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
             page.locator('[name=password]').fill(password)
             page.get_by_text("Sign in").click()
             page.get_by_text("What are we working on?").wait_for()
+            def action(path, data, expected=200):
+                response = page.request.post(url+"/api/personal/"+path, data=data, headers={"X-RAJ":"1"})
+                assert response.status == expected, (path,response.status)
+                return response.json()
+
+            # Exercise approval consumption without making an outbound form request.
+            form = dict(url="https://example.org/draft",account="sample",fields={"city":"Surat"},
+                        nonce="4912b7ae-4d96-4bbc-b198-46ba6a27c519")
+            ref = action("browser/request",form)["id"]
+            assert action("browser/consume",dict(id=ref,action=form))["status"]=="pending"
+            action("approvals/"+ref+"/decision",dict(accept=True))
+            action("browser/consume",dict(id=ref,action={**form,"account":"other"}),400)
+            assert action("browser/consume",dict(id=ref,action=form))["status"]=="authorized"
+            assert action("browser/consume",dict(id=ref,action=form))["status"]=="sending"
+            action("browser/result",dict(id=ref,status="unknown"))
             page.locator("nav button").nth(3).click()
             page.locator("[name=title]").fill("Language")
             page.locator("[name=body]").fill("ગુજરાતી")
-            page.get_by_text("Save preference").click()
+            page.get_by_text("Review preference").click()
+            page.get_by_text("Approve", exact=True).click()
+            page.get_by_text("Nothing here yet.").wait_for()
+            page.locator("nav button").nth(3).click()
             page.locator("article").get_by_text("ગુજરાતી").wait_for()
             page.locator("nav button").nth(5).click()
             page.locator("[name=prompt]").fill("Prepare summary")
@@ -49,7 +67,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
             page.locator("nav button").nth(2).click()
             page.locator("input[type=file]").set_input_files(dict(name="example.csv", mimeType="text/csv", buffer=b"amount\n0.1\n0.2"))
             page.locator("select[name=file] option").nth(1).wait_for(state="attached")
-            for n in range(10):
+            for n in range(12):
                 page.locator("nav button").nth(n).click()
                 page.set_viewport_size({"width": 390,"height": 844})
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), n
