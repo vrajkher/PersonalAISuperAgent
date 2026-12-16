@@ -3,3 +3,16 @@ lib/
 .artifacts/
 .env
 coverage/
+dist/
+.venv/
+__pycache__/
+.env.*
+!.env.example
+*.sqlite*
+.private/
+*.pem
+*.key
+*.enc
+*.gpg
+local.env*
+.raj-personal/

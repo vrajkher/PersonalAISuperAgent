@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","include":["src/**/*.ts","src/**/*.tsx","personal/**/*.ts","personal/**/*.tsx"],"compilerOptions":{"lib":["ES2024","DOM","DOM.Iterable","DOM.AsyncIterable"],"noEmit":true}}

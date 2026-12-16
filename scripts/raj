@@ -1,0 +1,29 @@
+#!/bin/sh
+# Local private instance. Avoid printing credentials in service logs.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+export RAJ_HOME="${RAJ_HOME:-$HOME/.raj-personal}"
+mkdir -p "$RAJ_HOME"
+config="$RAJ_HOME/local.env"
+if [ ! -f "$config" ]; then
+  node -e "console.log('RAJ_PASSWORD='+require('node:crypto').randomBytes(24).toString('hex'))" > "$config"
+fi
+case "${1:-start}" in
+  start) exec node --env-file="$config" dist/server.mjs ;;
+  password) sed -n 's/^RAJ_PASSWORD=//p' "$config" ;;
+  key)
+    test -t 0 || { echo 'Use an interactive terminal.' >&2; exit 1; }
+    printf 'DeepSeek API key (hidden): ' >&2
+    trap 'stty echo' EXIT
+    stty -echo
+    IFS= read -r secret
+    stty echo
+    printf '\n' >&2
+    case "$secret" in ''|*[!A-Za-z0-9_-]*) echo 'Invalid format' >&2; exit 1;; esac
+    sed '/^DEEPSEEK_API_KEY=/d' "$config" > "$config.new"
+    printf 'DEEPSEEK_API_KEY=%s\n' "$secret" >> "$config.new"
+    mv "$config.new" "$config"
+    echo 'Saved privately. Restart the service to apply.' ;;
+  *) echo 'Usage: scripts/raj [start|key|password]' >&2; exit 2;;
+esac

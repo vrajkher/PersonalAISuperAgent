@@ -1,0 +1,10 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!src/**
+!personal/**
+!services/documents/**
+!skills/**
+!prompts/**
+!LICENSE
