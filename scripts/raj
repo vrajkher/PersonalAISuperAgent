@@ -11,6 +11,7 @@ if [ ! -f "$config" ]; then
 fi
 case "${1:-start}" in
   start) exec node --env-file="$config" dist/server.mjs ;;
+  verify) shift; exec node --env-file="$config" personal/verify.mjs "$@" ;;
   password) sed -n 's/^RAJ_PASSWORD=//p' "$config" ;;
   key)
     test -t 0 || { echo 'Use an interactive terminal.' >&2; exit 1; }
@@ -25,5 +26,5 @@ case "${1:-start}" in
     printf 'DEEPSEEK_API_KEY=%s\n' "$secret" >> "$config.new"
     mv "$config.new" "$config"
     echo 'Saved privately. Restart the service to apply.' ;;
-  *) echo 'Usage: scripts/raj [start|key|password]' >&2; exit 2;;
+  *) echo 'Usage: scripts/raj [start|key|password|verify]' >&2; exit 2;;
 esac

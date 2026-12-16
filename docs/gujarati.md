@@ -100,3 +100,9 @@ curl -fsS http://127.0.0.1:3090/healthz
 - **Settings → Emergency stop** ચાલુ અને બાકી કામ રોકે છે. ફરી શરૂ કરવા **Pause processing** હટાવી **Save settings** કરો. પહેલેથી મોકલાયેલી વિનંતી પાછી ખેંચી શકાતી નથી.
 
 [બેકઅપ અને સુરક્ષા વિશે વધુ વાંચો](personal.md#backups)
+
+## ચાલુ સર્વરની ચકાસણી
+
+હાલના ક્લાઉડમાં `/workspace/raj verify` ચલાવવાથી લૉગિન અને કઈ સેવાઓ ગોઠવેલી છે તે દેખાશે. આ તપાસનો AI ખર્ચ નથી. API key ઉમેર્યા પછી `/workspace/raj verify --live` ચલાવવાથી Super Agent નમૂનાનો સરવાળો કરી ₹૨૦૦નો જવાબ ચકાસશે. આ પરીક્ષણનો ખર્ચ તમારા DeepSeek ખાતામાંથી થશે. સુરક્ષિત ટર્મિનલવાળા સર્વર પર જ `--coding` વાપરો.
+
+સતત ચાલુ રહેતા Linux VPS માટે [સર્વર ફરી શરૂ થાય ત્યારે RAJ આપમેળે ચાલુ કરવાની રીત](v2.md#keep-a-native-vps-running-after-logout) જુઓ.

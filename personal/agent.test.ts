@@ -212,3 +212,48 @@ it('rejects excessive cost before contacting the model', async () => {
     expect(fetch).not.toHaveBeenCalled()
   }
 }, 20000)
+
+it.runIf(!!binary())(
+  'runs four concurrent Harness workers, retries a busy provider and repairs a rejected result',
+  async () => {
+    app.configure({ concurrency: 4 })
+    let managers = 0, reviewers = 0, arrived = 0
+    const barrier = Promise.withResolvers<void>()
+    const timer = setTimeout(() => barrier.resolve(), 15000)
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (_, opts) => {
+        const system = JSON.stringify(JSON.parse(opts.body).system)
+        if (system.includes('Role: manager')) {
+          if (++managers === 1) return new Response(null, { status: 429 })
+          return response(JSON.stringify({
+            criteria: 'Check the sum',
+            jobs: ['finance', 'excel', 'analysis', 'research'].map(role => ({ role, job: 'Check total' })),
+          }))
+        }
+        if (system.includes('Role: review')) {
+          if (++reviewers === 1)
+            return response(JSON.stringify({ pass: false, answer: 'Incomplete', repair: 'Recalculate' }))
+          return response(JSON.stringify({ pass: true, answer: '200' }))
+        }
+        if (system.includes('Role: recovery')) return response('125.50 + 74.50 = 200')
+        if (++arrived === 4) barrier.resolve()
+        await barrier.promise
+        return response('Check inputs')
+      }))
+      app.submit(task.parse({ mode: 'super', prompt: 'Sum 125.50 and 74.50' }))
+      await app.work(app.one('select * from personal_task')!)
+      expect(app.one('select result from personal_task')?.result).toBe('200')
+      const jobs = app.all("select * from agent_step where name like 'worker-%'")
+      expect(new Set(jobs.map(j => j.id)).size).toBe(4)
+      expect(Math.max(...jobs.map(j => Date.parse(j.started)))).toBeLessThan(
+        Math.min(...jobs.map(j => Date.parse(j.ended))),
+      )
+      expect([managers, arrived, reviewers]).toEqual([2, 4, 2])
+      expect(app.one('select repairs from agent_run')?.repairs).toBe(1)
+    } finally {
+      clearTimeout(timer)
+      barrier.resolve()
+    }
+  },
+  60000,
+)
