@@ -4,7 +4,7 @@ Use one server process per owner. Private state including documents, full conver
 
 ## Deployment
 
-Copy .env.example to .env with mode 0600, fill secrets and run `docker compose up -d --build`. The Docker image includes Python and OCR. Check `docker compose ps` and /healthz. The only host binding is loopback. For a private VPS use SSH port forwarding or an authenticated HTTPS proxy. For Caddy set COOKIE_SECURE=1 and serve this site on a dedicated hostname with a valid DNS record.
+Copy .env.example to .env with mode 0600, fill secrets and run `docker compose up -d --build`. The Docker image includes Python and OCR. Its private database lives at `/data/raj/personal.sqlite` inside the mounted volume. Check `docker compose ps` and /healthz. The only host binding is loopback. For a private VPS use SSH port forwarding or an authenticated HTTPS proxy. For Caddy set COOKIE_SECURE=1 and serve this site on a dedicated hostname with a valid DNS record.
 
 ```caddy
 assistant.example.org {
