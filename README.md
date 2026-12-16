@@ -2,6 +2,58 @@
 
 A private, single-owner assistant built on the DeepSeek Super-agent ticket engine. Personal mode works without Git, a repository or bot credentials. It uses DeepSeek chat completions for inference. The original DeepSeek Harness plugin is available separately for repository work.
 
+**[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)
+
+## How it works
+
+1. **Ask** in Web Chat or your authorized private Telegram chat. You can also approve a recurring task in Schedules. No GitHub login or GitHub bot is required.
+2. **Prepare** a request. RAJ queues a ticket and includes saved preferences, recent turns from the same chat, a selected skill and text from the file you attach. Uploading alone stores and indexes the file locally.
+3. **Generate** an answer. A normal request uses one DeepSeek model call. **Team** runs a plan, a specialist draft and a review in sequence. These three calls generally cost more. **Web search** also sends your query to Brave when enabled.
+4. **Review** the result in Chat or Tasks. Select **PDF** before sending to get a downloadable report. Check **Usage** for token counts. Scheduled results appear in Tasks.
+
+DeepSeek receives the request context. Use the sample file below before trying private data. A new chat starts a new conversation, while preferences saved in Memory still apply.
+
+## Set up with Docker
+
+Use a computer with Docker Engine and the Compose plugin, or Docker Desktop with Linux containers. Run these commands in a Linux or macOS terminal. You can also [download the ZIP](https://github.com/vrajkher/PersonalAISuperAgent/archive/refs/heads/main.zip), extract it and open a terminal in the extracted folder instead of cloning.
+
+```sh
+git clone https://github.com/vrajkher/PersonalAISuperAgent.git
+cd PersonalAISuperAgent
+umask 077
+cp -n .env.example .env
+chmod 600 .env
+```
+
+Open `.env` in a private editor. Set `RAJ_PASSWORD` to a unique password of at least 16 characters. Set `DEEPSEEK_API_KEY` to a key from the [DeepSeek platform](https://platform.deepseek.com/api_keys) with available credit. You can leave the key blank to explore the dashboard. Never commit this file or paste the key into chat.
+
+```sh
+docker compose up -d --build
+docker compose ps
+curl -fsS http://127.0.0.1:3090/healthz
+```
+
+Wait for `healthy` and `{"up":true}`. Open [RAJ](http://127.0.0.1:3090) **on the same computer** and sign in with `RAJ_PASSWORD`. The health check confirms the server is running. Verify the provider separately with the exercise below.
+
+For a VPS, run `ssh -N -L 3090:127.0.0.1:3090 user@server` on your computer, replacing `user@server` with your SSH login. Leave that terminal open and use the same local URL. For a hosted workspace, open the URL in its own browser.
+
+## Try your first task
+
+- **Without an API key** open **Library**, upload [expenses.csv](examples/expenses.csv), return to Library and search for `Printing`. The matching file should appear.
+- **With a key** choose **Attach** next to the file, select **PDF** and send “Add the two expenses. Show the calculation in Gujarati.” Check the total is **₹200.00** and download the PDF. If the task fails, check Settings, the provider account balance and Usage before clicking **Retry** in Tasks.
+- **Schedule a reminder** in Schedules. Enter the prompt, India time and repeat interval, choose **Review schedule**, then **Approve** in Approvals. The server must be running. Leave proactive mode unchecked for a regular scheduled run.
+
+## Manage the Docker installation
+
+| Goal | Command or action |
+|---|---|
+| Apply changed keys | Edit `.env`, then run `docker compose up -d --force-recreate` and sign in again |
+| Check a failed startup | `docker compose logs --tail=50 raj` |
+| Stop and resume | `docker compose stop` then `docker compose start` |
+| Keep saved data | Keep the named volume. Running `docker compose down -v` deletes it. |
+
+For optional Telegram and search credentials, see [Inputs and limits](docs/personal.md#inputs-and-limits). Use one installation method per instance. Docker and the native launcher use separate configuration and storage.
+
 ## Start locally
 
 Use Linux, Node 24, pnpm 11, Python 3.12, Pango, Noto Gujarati fonts and Tesseract with English and Gujarati data. Docker packages the system dependencies.

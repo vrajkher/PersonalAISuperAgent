@@ -1,4 +1,6 @@
-# SETUP
+# Developer setup for the GitHub Super-agent
+
+> **Setting up the personal assistant?** Start with the [personal setup guide](README.md#set-up-with-docker) or [ગુજરાતી માર્ગદર્શિકા](docs/gujarati.md). The instructions below are only for the separate GitHub developer plugin.
 
 Instructions for an agent that sets up dsh-superagent with its operator. If you are a person, ask your coding agent to read this file and follow it.
 
