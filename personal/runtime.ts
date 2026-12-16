@@ -1,3 +1,4 @@
+import {source as googleSource,requestGoogle,googleStatus} from './google.ts'
 import { migrate, transition, propose, signature, expire, validateNote } from './agent/controller.ts'
 import { dirname, resolve } from 'node:path'
 import { Store } from '../src/app/store.ts'
@@ -43,6 +44,9 @@ export const task = z.object({
   project: z.string().trim().max(100).default(''),
   team: z.boolean().default(false),
   priority:z.enum(['normal','high','low']).default('normal'),
+  google:googleSource.optional(),
+  driveFolder:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional(),
+  driveAccount:z.string().email().optional(),
   research: z.boolean().default(false),
   spreadsheet: z.boolean().default(false),
   linked: z.boolean().default(false),
@@ -79,6 +83,7 @@ export class Personal {
     UPDATE personal_task SET delivery='unknown' WHERE delivery='sending';
    `)
     migrate(this)
+    this.run("update personal_approval set status='cancelled' where action='google' and status='approved'")
     this.engine = new Engine({
       repo: this.store,
       scope: { scope: () => ({ listened: true, observed: false }) },
@@ -130,6 +135,7 @@ export class Personal {
   }
   submit(input: Input, source: Source = 'web') {
     if (this.one('select id from personal_task where id=?', input.id)) return input.id
+    if(input.driveFolder&&(!input.spreadsheet||!input.driveAccount||input.driveAccount!==googleStatus(this).email)) throw Error('Select XLSX and connect Google')
     if (input.linked && !input.url) throw Error('Select Agent and add a public URL')
     if (input.terminal && process.env.RAJ_SANDBOX !== '1') throw Error('Unsupported terminal on this host')
     if (input.mode === 'quick' && (input.terminal || input.url))
@@ -224,6 +230,7 @@ export class Personal {
       if (spreadsheet) {
         const file = this.file('Report-' + row.id.slice(0, 8) + '.xlsx', spreadsheet, result)
         this.run('insert into agent_artifact values(?,?,?)', row.id, file, now())
+        if(spec.driveFolder&&spec.driveAccount===googleStatus(this).email)requestGoogle(this,{type:'upload',file,folder:spec.driveFolder})
       }
       if (report) this.file('Report-' + row.id.slice(0, 8) + '.pdf', report, result, row.id)
       this.run(
@@ -297,6 +304,11 @@ export class Personal {
       this.store.atomic(() => {
         const spec = JSON.parse(row.data)
         const id = key(row.id, row.due)
+        if((spec.driveAccount||spec.google?.email)&&[spec.driveAccount,spec.google?.email].some(e=>e&&e!==googleStatus(this).email)){
+          this.run('update personal_schedule set enabled=0 where id=?',row.id)
+          this.log('schedule.google-disconnected',row.id)
+          return
+        }
         const input = task.parse({ ...spec, id: undefined })
         if (!spec.proactive || this.config.mode === 'auto') {
           this.submit(input, 'schedule')
@@ -402,6 +414,9 @@ export class Personal {
               p.expires || null,
               p.kind || 'preference',
             )
+        } else if(row.action==='google'||row.action==='backup-drive'){
+          if(this.config.paused||!p.email||p.email!==googleStatus(this).email)throw Error('Google unavailable')
+          if(row.action==='backup-drive')this.run("insert or replace into personal_kv values('backup.drive',?)",row.payload)
         } else if (row.action === 'form') {
           this.log('form.approved', id)
         } else if (row.action === 'schedule')

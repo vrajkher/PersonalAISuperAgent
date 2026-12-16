@@ -1,0 +1,63 @@
+import {it,expect,vi,afterEach,beforeEach} from 'vitest'
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {Personal} from './runtime.ts'
+import {connect,complete,disconnect,requestGoogle,deliver,googleStatus,readGoogle} from './google.ts'
+let app:Personal
+const email='test@example.org'
+const http=vi.fn(async (url:string)=>{
+ if(url.endsWith('/token'))return Response.json({access_token:'sample',refresh_token:'synthetic-refresh'})
+ if(url.endsWith('/userinfo'))return Response.json({email,email_verified:true})
+ if(url.includes('/messages?'))return Response.json({messages:[{id:'one'}]})
+ if(url.includes('/messages/one'))return Response.json({payload:{headers:[],mimeType:'text/plain',body:{data:Buffer.from('invoice').toString('base64url')}}})
+ return Response.json({})
+})
+beforeEach(async()=>{
+ app=new Personal(join(mkdtempSync(join(tmpdir(),'v3-test-')),'test.db'))
+ vi.stubEnv('GOOGLE_CLIENT_ID','example')
+ vi.stubEnv('GOOGLE_CLIENT_SECRET','example')
+ vi.stubEnv('RAJ_GOOGLE_KEY',Buffer.alloc(32,5).toString('base64'))
+ vi.stubGlobal('fetch',http)
+ const p=new URL(connect('owner').url).searchParams
+ p.set('code','synthetic')
+ await expect(complete(app,'other',p)).rejects.toThrow('state')
+ await complete(app,'owner',p)
+ await expect(complete(app,'owner',p)).rejects.toThrow('state')
+})
+afterEach(()=>{
+ app.store.db.close()
+ rmSync(app.home,{recursive:true,force:true})
+ vi.unstubAllEnvs()
+ vi.unstubAllGlobals()
+ http.mockClear()
+})
+it('keeps Google credentials encrypted and restricts reads to the linked account',async()=>{
+ expect(googleStatus(app).email).toBe(email)
+ expect(readFileSync(join(app.home,'google.enc')).includes('synthetic-refresh')).toBe(false)
+ const query={email,service:'gmail' as const,query:'bill'}
+ expect(await readGoogle(app,query,new AbortController().signal)).toContain('invoice')
+ await expect(readGoogle(app,{...query,email:'other@example.org'},new AbortController().signal)).rejects.toThrow('changed')
+ disconnect(app)
+ expect(googleStatus(app).email).toBe('')
+})
+it('never sends before approval or twice, including unknown outcomes',async()=>{
+ const ref=requestGoogle(app,{type:'send',to:email,subject:'hello',body:'example'})
+ await deliver(app,ref)
+ expect(http.mock.calls.filter(([url])=>url.endsWith('/send'))).toHaveLength(0)
+ app.approve(ref,true)
+ http.mockResolvedValueOnce(Response.json({access_token:'test'})).mockRejectedValueOnce(Error('timeout'))
+ await Promise.all([deliver(app,ref),deliver(app,ref)])
+ await deliver(app,ref)
+ expect(http.mock.calls.filter(([url])=>url.endsWith('/send'))).toHaveLength(1)
+ expect(app.one('select status from personal_approval')?.status).toBe('unknown')
+})
+it('checks approved file bytes and calendar times',async()=>{
+ const file=app.file('test.txt',Buffer.from('test'),'test')
+ const ref=requestGoogle(app,{type:'upload',file})
+ app.approve(ref,true)
+ app.run('update personal_file set data=?',Buffer.from('changed'))
+ await deliver(app,ref)
+ expect(app.one('select status from personal_approval')?.status).toBe('failed')
+ expect(()=>requestGoogle(app,{type:'event',subject:'test',start:'2026-01-01T18:00:00Z',end:'2026-01-01T17:00:00Z'})).toThrow()
+})

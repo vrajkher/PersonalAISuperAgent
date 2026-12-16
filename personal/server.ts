@@ -1,3 +1,4 @@
+import {connect,complete,googleStatus,disconnect,requestGoogle,deliver,source,readGoogle} from './google.ts'
 import { binary } from './agent/harness.ts'
 import { sandboxReady } from './agent/tools.ts'
 import { Run, signature, validateNote, expire } from './agent/controller.ts'
@@ -49,7 +50,7 @@ function state() {
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
-    integrations: { ...integrations, sandbox },
+    integrations: { ...integrations, sandbox,google:googleStatus(app) },
     plans:app.all('select * from agent_plan where task in (select id from personal_task order by rowid desc limit 50) order by rowid desc'),
     leases:app.all('select * from agent_lease'),
     runs: app.all('select * from agent_run order by rowid desc limit 100'),
@@ -97,6 +98,9 @@ const schedule = task.extend({
 let conversions = 0
 async function action(route: string, b: any) {
   switch (route) {
+    case 'integrations/google/disconnect': disconnect(app);break
+    case 'integrations/google/read': return {text:await readGoogle(app,source.parse(b),AbortSignal.timeout(90000))}
+    case 'integrations/google/action':return {id:requestGoogle(app,b)}
     case 'chat':
       if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
       return { id: app.submit(task.parse(b)) }
@@ -105,7 +109,7 @@ async function action(route: string, b: any) {
         app.configure({ ...app.config, paused: true })
         for (const c of app.trials.values()) c.abort()
         app.run(
-          "update personal_approval set status='cancelled' where action='form' and status in ('pending','approved')",
+          "update personal_approval set status='cancelled' where action in ('google','form','backup-drive') and status in ('pending','approved')",
         )
         for (const r of app.all("select id from personal_task where status in ('working','queued')"))
           app.control(r.id, 'stop')
@@ -218,6 +222,7 @@ async function action(route: string, b: any) {
       break
     case 'approvals':
       app.approve(uuid.parse(b.id), z.boolean().parse(b.accept))
+      if(b.accept)await deliver(app,b.id)
       break
     case 'delete': {
       const id = uuid.parse(b.id),
@@ -291,6 +296,11 @@ const server = createServer(async (req, res) => {
     const route = path.startsWith('/api/personal/') ? path.slice(14) : ''
     const session = req.headers.cookie?.match(/(?:^|; *)raj=([0-9a-f]+)/)?.[1] ?? ''
     if (route !== 'login' && (sessions.get(session) ?? 0) <= Date.now()) return json({ error: 'Sign in' }, 401)
+    if(req.method==='GET'&&route.startsWith('integrations/google/callback?')){
+      await complete(app,session,new URL(path,'http://localhost').searchParams)
+      res.writeHead(303,{Location:'/','Referrer-Policy':'no-referrer'})
+      return res.end()
+    }
     if (req.method === 'GET') {
       if (route === 'skills/versions') return json(state().skills)
       if (route === 'browser/sessions')
@@ -385,6 +395,7 @@ const server = createServer(async (req, res) => {
       sessions.delete(session)
       return json({ ok: true })
     }
+    if(route==='integrations/google/connect')return json(connect(session))
     const resume = /^tasks\/([a-f0-9-]+)\/resume$/.exec(route)
     const decision = /^approvals\/([a-f0-9-]+)\/decision$/.exec(route)
     if (resume) return json(await action('tasks', { action: 'retry', id: resume[1] }))
@@ -396,7 +407,7 @@ const server = createServer(async (req, res) => {
       {
         error:
           e instanceof Error &&
-          /^(Set DEEPSEEK_API_KEY|Harness unavailable|Skill trial|Token budget|Sensitive information|Select Agent|Unsupported|No readable|File too|Document processor|Already handled|Invalid transition)/.test(
+          /^(Google |Set DEEPSEEK_API_KEY|Harness unavailable|Skill trial|Token budget|Sensitive information|Select Agent|Unsupported|No readable|File too|Document processor|Already handled|Invalid transition)/.test(
             e.message,
           )
             ? e.message

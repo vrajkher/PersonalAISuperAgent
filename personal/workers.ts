@@ -1,3 +1,4 @@
+import {readGoogle} from './google.ts'
 import { Run, preferences } from './agent/controller.ts'
 import { randomUUID } from 'node:crypto'
 import { india, type Personal, type Input } from './runtime.ts'
@@ -188,7 +189,9 @@ export async function execute(app: Personal, q: Input, source: string, signal: A
   const file = q.file ? app.one('select body from personal_search where id=?', q.file) : null
   if ((q.file && !file) || (q.skill && !skill)) throw Error('Missing file or skill')
   const evidence = q.research ? await search(q.prompt, signal) : ''
+  const google=q.google? await readGoogle(app,q.google,signal):undefined
   const context = JSON.stringify({
+    google,
     history,
     preferences: JSON.stringify(memories).slice(0, 4000),
     skill: skill?.body,
