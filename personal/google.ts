@@ -1,3 +1,4 @@
+import { policy, adaptiveEnabled } from './agent/adaptive-store.ts'
 import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, renameSync, rmSync, existsSync } from 'node:fs'
@@ -243,16 +244,16 @@ const upload = z.object({
 })
 const share = z.object({ type: z.literal('share'), file: id, to: z.string().email() })
 const action = z.union([mail, event, upload, share])
-export function requestGoogle(app: Personal, raw: unknown) {
+export function requestGoogle(app: Personal, raw: unknown, binding?: Record<string, unknown>) {
   const a = action.parse(raw),
     email = googleStatus(app).email
   if (!email) throw Error('Google unavailable')
   if (a.type === 'upload') {
     const f = app.one('select name,data from personal_file where id=?', a.file)
     if (!f) throw Error('Missing file')
-    return app.approval('google', { email, ...a, name: f.name, hash: digest(f.data) })
+    return app.approval('google', { email, binding, ...a, name: f.name, hash: digest(f.data) })
   }
-  return app.approval('google', { email, ...a })
+  return app.approval('google', { email, binding, ...a })
 }
 async function uploadFile(
   accessToken: string,
@@ -310,7 +311,26 @@ export async function deliver(app: Personal, ref: string) {
     return
   let status = 'failed'
   try {
+    const check = () => {
+      if (!data.binding) return
+      const b = data.binding
+      const op = app.one(
+        "select t.input from tool_operation o join personal_task t on t.id=o.task where o.id=? and o.task=? and o.worker=? and o.approval=? and o.version=? and o.tool=? and o.status='awaiting_approval' and t.status in ('working','waiting')",
+        b.operation,
+        b.task,
+        b.worker,
+        ref,
+        b.version,
+        b.tool,
+      )
+      if (!op || !adaptiveEnabled() || b.version !== 1) throw Error('Cancelled')
+      const q = JSON.parse(op.input)
+      policy(app, q)
+      if (q.scope?.writes !== data.email) throw Error('Permission changed')
+    }
+    check()
     const bearer = await access(app, data.email)
+    check()
     if (app.config.paused || row.expires <= Date.now() || googleStatus(app).email !== data.email)
       throw Error('Cancelled')
     const post = async (url: string, body: unknown, method = 'POST') => {

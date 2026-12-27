@@ -43,6 +43,9 @@ with tempfile.TemporaryDirectory(dir=target.parent) as folder:
                 conn.execute("UPDATE personal_schedule SET enabled=0")
                 conn.execute("DELETE FROM personal_kv WHERE id='backup.drive'")
                 conn.execute("INSERT INTO personal_config(data,at) SELECT json_set(coalesce((SELECT data FROM personal_config ORDER BY id DESC LIMIT 1),'{}'),'$.paused',json('true')),datetime('now')")
+            if "tool_operation" in tables:
+                conn.execute("UPDATE tool_operation SET status='cancelled', output='Restored' WHERE status IN ('ready','requested','awaiting_approval')")
+                conn.execute("UPDATE tool_operation SET status='unknown' WHERE status='executing'")
             if "notification" in tables:
                 conn.execute("UPDATE notification SET status='unknown' WHERE status IN ('pending','sending')")
             conn.commit()

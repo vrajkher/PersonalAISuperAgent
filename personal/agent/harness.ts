@@ -1,3 +1,4 @@
+import { budget } from './adaptive-store.ts'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, existsSync } from 'node:fs'
@@ -21,9 +22,12 @@ export function reserve(app: Personal, task: string, role: string, model: string
   for (const [sql, arg, limit] of [
     ['day like ?', day + '%', cfg.daily],
     ['day like ?', day.slice(0, 7) + '%', cfg.monthly],
-    ['task=?', task, 100000],
+    ['task=?', task, budget(app, task).tokens - (role.startsWith('specialist:') ? 4096 : 0)],
   ] as const) {
-    if (app.one('select coalesce(sum(charged),0) n from personal_usage where ' + sql, arg)!.n + amount > limit)
+    if (
+      app.one('select coalesce(sum(charged),0) n from personal_usage where ' + sql, arg)!.n + amount >
+      limit
+    )
       throw Error('Token budget exceeded')
   }
   const id = randomUUID()
@@ -68,17 +72,30 @@ export async function session(
         if (text.length > 200000) throw Error('Request too large')
       }
       const body = JSON.parse(text)
-      if (body.tools?.length || body.model !== model || !body.stream) throw Error('Unexpected Harness profile')
+      if (body.tools?.length || body.model !== model || !body.stream)
+        throw Error('Unexpected Harness profile')
       body.max_tokens = 3072
       const data = JSON.stringify(body)
       for (let attempt = 0; attempt < 4; attempt++) {
         signal.throwIfAborted()
-        const charge = reserve(app, task, role, model, Buffer.byteLength(data) + 3584)
+        const step = app.one('select name from agent_step where id=?', id)
+        const worker = step?.name.match(/^adaptive-(\d+)-/)?.[1]
+        const charge = reserve(
+          app,
+          task,
+          worker ? 'specialist:' + worker : role,
+          model,
+          Buffer.byteLength(data) + 3584,
+        )
         let upstream: Response
         try {
           upstream = await fetch('https://api.deepseek.com/anthropic/v1/messages', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': api },
+            headers: {
+              'Content-Type': 'application/json',
+              'anthropic-version': '2023-06-01',
+              'x-api-key': api,
+            },
             body: data,
             signal: AbortSignal.any([signal, AbortSignal.timeout(27000)]),
           })

@@ -114,3 +114,72 @@ it('turns Gmail evidence into a workbook and uploads once after approval', async
   expect(uploads()).toHaveLength(1)
   expect(app.one('select status from personal_approval')?.status).toBe('sent')
 }, 25000)
+
+import * as harness from './agent/harness.ts'
+import { wake } from './agent/adaptive-store.ts'
+it.each(['approve', 'reject', 'stop', 'disconnect', 'crash'])(
+  'gates an adaptive Gmail send on owner decision %s',
+  async (mode) => {
+    const job = {
+      name: 'Email editor',
+      expertise: 'Invoice reminders',
+      job: 'Send',
+      instructions: 'Use the draft',
+      needs: [],
+      requestedTools: ['gmail.send'],
+      requestedSkills: [],
+      expectedOutput: 'Receipt',
+      successCriteria: ['sent'],
+    }
+    const q = task.parse({
+      mode: 'super',
+      adaptive: true,
+      scope: { writes: email },
+      prompt: 'Send a test email',
+    })
+    app.submit(q)
+    const calls = [
+      { criteria: 'sent', jobs: [job] },
+      {
+        action: 'use_tool',
+        tool: 'gmail.send',
+        purpose: 'Send test',
+        input: { to: email, subject: 'Test message', body: 'Example only' },
+      },
+      { action: 'finish', answer: 'see receipt', receipts: [], artifacts: [] },
+      { pass: true, answer: 'finished', jobs: [], receipts: [], artifacts: [] },
+    ]
+    const spy = vi.spyOn(harness, 'session').mockImplementation(async () => JSON.stringify(calls.shift()))
+    try {
+      const run = () => app.work(app.one('select * from personal_task')!)
+      const count = () => http.mock.calls.filter(([url]) => url.endsWith('/send')).length
+      await run()
+      expect(count()).toBe(0)
+      const op = app.one('select * from tool_operation')!
+      const ref = op.approval
+      const preview = JSON.parse(app.one('select payload from personal_approval where id=?', ref)!.payload)
+      expect(preview.binding.operation).toBe(op.id)
+      expect(preview.to).toBe(email)
+      if (mode === 'stop') app.control(q.id, 'stop')
+      else if (mode === 'disconnect') disconnect(app)
+      else app.approve(ref, mode !== 'reject')
+      if (mode === 'crash') {
+        app.run("update personal_approval set status='sending' where id=?", ref)
+        const path = join(app.home, 'test.db')
+        app.store.db.close()
+        app = new Personal(path)
+      }
+      await Promise.all([deliver(app, ref), deliver(app, ref)])
+      wake(app)
+      expect(count()).toBe(mode === 'approve' ? 1 : 0)
+      if (mode !== 'stop') {
+        expect(app.one('select status from personal_task')?.status).toBe('queued')
+        await run()
+        expect(app.one('select status from personal_task')?.status).toBe('done')
+      }
+      if (mode === 'crash') expect(app.one('select status from tool_operation')?.status).toBe('unknown')
+    } finally {
+      spy.mockRestore()
+    }
+  },
+)

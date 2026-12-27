@@ -1,3 +1,4 @@
+import { adaptive } from './agent/adaptive.ts'
 import { readGoogle } from './google.ts'
 import { Run, preferences } from './agent/controller.ts'
 import { randomUUID } from 'node:crypto'
@@ -33,7 +34,7 @@ function specialist(q: Input): Role {
     (q.research ? 'Research' : q.pdf ? 'Document' : q.file ? 'File' : 'Manager')
   )
 }
-async function search(query: string, signal: AbortSignal) {
+export async function search(query: string, signal: AbortSignal, structured = false) {
   const token = process.env.BRAVE_SEARCH_KEY
   if (!token) throw Error('Research needs BRAVE_SEARCH_KEY. Search sends your query to Brave.')
   const url = new URL('https://api.search.brave.com/res/v1/web/search')
@@ -45,6 +46,16 @@ async function search(query: string, signal: AbortSignal) {
   })
   if (!res.ok) throw Error('Search unavailable')
   const data = (await res.json()) as any
+  if (structured)
+    return JSON.stringify(
+      (data.web?.results ?? [])
+        .slice(0, 6)
+        .map((r: any) => ({
+          title: String(r.title).slice(0, 180),
+          url: String(r.url).slice(0, 2000),
+          description: String(r.description).slice(0, 500),
+        })),
+    )
   return (
     data.web?.results
       ?.map((s: any) => [s.title, s.url, s.description].join('\n'))
@@ -180,6 +191,7 @@ export async function infer(
 }
 
 export async function execute(app: Personal, q: Input, source: string, signal: AbortSignal) {
+  if (q.adaptive) return adaptive(app, q, signal)
   const history = q.private
     ? ''
     : app

@@ -1,3 +1,4 @@
+import { Inspector } from './adaptive.tsx'
 import { Control, GoogleFields } from './control.tsx'
 import './style.css'
 import React, { useEffect, useState } from 'react'
@@ -22,6 +23,7 @@ const pages = [
   'Backup & Recovery',
   'Task Planner',
   'Coding Workspace',
+  'Agent Library',
 ]
 const names = [
   'ચેટ',
@@ -40,8 +42,9 @@ const names = [
   'બેકઅપ અને રિકવરી',
   'કામનો પ્લાન',
   'કોડિંગ',
+  'એજન્ટ લાઇબ્રેરી',
 ]
-const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙', '◈', '▧', '↔', '⟳', '☰', '⌘']
+const icons = ['✧', '☷', '▤', '◇', '✥', '◷', '✓', '↳', '▥', '⚙', '◈', '▧', '↔', '⟳', '☰', '⌘', '✦']
 const date = (s: string) =>
   new Date(s).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
 const button = (s: string, fn: () => void) => (
@@ -58,6 +61,7 @@ function App() {
     [thread, chat] = useState(crypto.randomUUID()),
     [prompt, write] = useState(''),
     [filter, find] = useState('')
+  const [adaptive, adapt] = useState(false)
   const [mode, choose] = useState('quick')
   const [details, inspect] = useState<R[]>([])
   const [found, results] = useState<R[]>([]),
@@ -184,6 +188,11 @@ function App() {
             err('Steps unavailable')
           }
         })}
+      {r.input.adaptive &&
+        button(
+          r.status === 'waiting' ? l('Input needed', 'જવાબ જરૂરી') : l('Inspect agents', 'સહાયકો જુઓ'),
+          () => open(10),
+        )}
       <small>{date(r.at)} IST</small>
       {r.status === 'failed' && r.result.startsWith('Clarification required:')
         ? button(l('Add details', 'વધુ માહિતી આપો'), () => {
@@ -192,7 +201,7 @@ function App() {
             select(r.input.file || '')
             write(r.input.prompt + '\n' + r.result + '\n')
           })
-        : ['working', 'queued', 'failed'].includes(r.status) &&
+        : ['working', 'queued', 'failed', 'waiting'].includes(r.status) &&
           button(r.status === 'failed' ? 'Retry' : 'Stop', () =>
             send('tasks', { id: r.id, action: r.status === 'failed' ? 'retry' : 'stop' }),
           )}
@@ -214,6 +223,60 @@ function App() {
           {l('Super Agent', 'સુપર એજન્ટ')}
         </option>
       </select>
+      {mode === 'super' && data.adaptiveEnabled && (
+        <label>
+          <input
+            type="checkbox"
+            name="adaptive"
+            checked={adaptive}
+            onChange={(e) => adapt(e.target.checked)}
+          />{' '}
+          Adaptive
+        </label>
+      )}
+      {mode === 'super' && adaptive && data.adaptiveEnabled && (
+        <details className="tools" open>
+          <summary>{l('Adaptive permissions', 'Adaptive પરવાનગીઓ')}</summary>
+          <p>
+            {l(
+              'Agents can create reports and read selected files, skills and applicable memory. Web, Google and offline coding require your selections. Each external change needs approval.',
+              'એજન્ટ રિપોર્ટ બનાવી શકે છે અને પસંદ કરેલી ફાઇલ, કૌશલ્ય અને લાગુ પડતી મેમરી વાંચી શકે છે. વેબ, Google કે કોડ માટે વિકલ્પ પસંદ કરો. બહાર ફેરફાર કરતાં પહેલાં મંજૂરી લેવાશે.',
+            )}
+          </p>
+          {files.length > 1 && (
+            <details>
+              <summary>{l('Additional sources (up to 5)', 'વધારાની ફાઇલો (૫ સુધી)')}</summary>
+              {files
+                .filter((f: R) => f.id !== file)
+                .map((f: R) => (
+                  <div key={f.id}>
+                    <label>
+                      <input type="checkbox" name={'extra-' + f.id} />
+                      {f.name}
+                    </label>
+                  </div>
+                ))}
+            </details>
+          )}
+          {integrations.google.email && (
+            <label>
+              <input type="checkbox" name="writes" />
+              {l('Allow Google action proposals for', 'Google ફેરફાર માટે પ્રસ્તાવની છૂટ')}{' '}
+              {integrations.google.email}
+            </label>
+          )}
+          {data.agents
+            .filter((a: R) => a.active)
+            .map((a: R) => (
+              <div key={a.id}>
+                <label>
+                  <input type="checkbox" name={'agent-' + a.id} />
+                  {a.name} · {a.project || 'General'} · v{a.version}
+                </label>
+              </div>
+            ))}
+        </details>
+      )}
       <select aria-label="Document" name="file" value={file} onChange={(e) => select(e.target.value)}>
         <option value="">{l('Attach file', 'ફાઇલ જોડો')}</option>
         {files.map((f: R) => (
@@ -296,6 +359,18 @@ function App() {
   )
   const flags = (b: R) => ({
     ...b,
+    adaptive: !!b.adaptive,
+    scope: b.adaptive
+      ? {
+          files: Object.keys(b)
+            .filter((k) => k.startsWith('extra-'))
+            .map((k) => k.slice(6)),
+          templates: Object.keys(b)
+            .filter((k) => k.startsWith('agent-'))
+            .map((k) => k.slice(6)),
+          writes: b.writes ? integrations.google.email : undefined,
+        }
+      : undefined,
     google: b.service ? { service: b.service, query: b.query, email: integrations.google.email } : undefined,
     driveAccount: b.driveFolder ? integrations.google.email : undefined,
     driveFolder: b.driveFolder || undefined,
@@ -691,6 +766,7 @@ function App() {
               ))}
             </details>
           )}
+          {page === 16 && <Inspector library {...{ data, l, send, open }} />}
           {page === 10 && (
             <>
               <div className="line">
@@ -708,6 +784,7 @@ function App() {
                   send('settings', { ...config, paused: !config.paused }),
                 )}
               </div>
+              <Inspector {...{ data, l, send, open }} />
               {data.leases.map((r: R) => (
                 <p key={r.id}>
                   {r.id.slice(0, 8)} · {l('Heartbeat', 'છેલ્લી સ્થિતિ')}{' '}
@@ -814,6 +891,9 @@ function App() {
                 onSubmit={form((b) =>
                   send('settings', {
                     ...b,
+                    adaptiveLimits: Object.fromEntries(
+                      Object.keys(config.adaptiveLimits).map((k) => [k, Number(b['limit-' + k])]),
+                    ),
                     daily: +b.daily,
                     monthly: +b.monthly,
                     concurrency: +b.concurrency,
@@ -848,6 +928,28 @@ function App() {
                     />
                   </label>
                 ))}
+                <details>
+                  <summary>{l('Adaptive limits per task', 'દરેક Adaptive કામની મર્યાદા')}</summary>
+                  {Object.entries({
+                    assignments: 12,
+                    steps: 30,
+                    repairs: 5,
+                    minutes: 30,
+                    tokens: 100000,
+                  }).map(([key, ceiling]) => (
+                    <label key={key}>
+                      {key}
+                      <input
+                        type="number"
+                        name={'limit-' + key}
+                        required
+                        min={key === 'repairs' ? 0 : key === 'steps' ? 3 : key === 'tokens' ? 1000 : 1}
+                        max={ceiling}
+                        defaultValue={config.adaptiveLimits[key]}
+                      />
+                    </label>
+                  ))}
+                </details>
                 <textarea
                   name="instructions"
                   placeholder="Custom instructions"

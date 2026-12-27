@@ -1,8 +1,8 @@
-# RAJ Personal AI Super Agent V3
+# RAJ Personal AI Super Agent V4
 
 A private, single-owner assistant built on the DeepSeek Super-agent ticket engine. Personal mode works without Git, a repository or bot credentials. Quick chat uses DeepSeek directly. Agent and Super Agent run independent DeepSeek Harness (DSH) sessions. The original DeepSeek Harness plugin is available separately for repository work.
 
-**[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [V3 setup, Google and backups](docs/v3.md) · [Workers and tools](docs/v2.md) · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)
+**[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [V4 Adaptive](docs/v4.md) · [V3 setup, Google and backups](docs/v3.md) · [Workers and tools](docs/v2.md) · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)
 
 ## How it works
 
@@ -12,6 +12,12 @@ A private, single-owner assistant built on the DeepSeek Super-agent ticket engin
 4. **Review** the result in Chat or Tasks. Select **PDF** before sending to get a downloadable report. Check **Usage** for token counts. Scheduled results appear in Tasks.
 
 DeepSeek receives the request context. Use the sample file below before trying private data. A new chat starts a new conversation, while preferences saved in Memory still apply.
+
+## Try Adaptive mode
+
+In **Chat → Super Agent**, select **Adaptive**. Describe the result and choose the sources the task may use. The manager creates specialists for that request. Each specialist can choose its next tool based on earlier results. Follow the work in **Mission Control** and review sensitive actions in **Approvals**. Leave Adaptive unchecked for the existing workflow.
+
+See the [Adaptive guide](docs/v4.md) for a Gujarati example, tool permissions, setup and recovery.
 
 ## Set up with Docker
 

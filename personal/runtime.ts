@@ -1,3 +1,4 @@
+import * as v4 from './agent/adaptive-store.ts'
 import { operations, notify } from './operations.ts'
 import { source as googleSource, requestGoogle, googleStatus } from './google.ts'
 import { migrate, transition, propose, signature, expire, validateNote } from './agent/controller.ts'
@@ -15,6 +16,7 @@ const text = z.string().trim().min(1).max(12000)
 export const settings = z.object({
   mode: z.enum(['off', 'observe', 'auto']).default('observe'),
   paused: z.boolean().default(false),
+  adaptiveLimits: v4.limits.default(() => v4.limits.parse({})),
   concurrency: z.number().int().min(1).max(4).default(4),
   daily: z.number().int().min(0).default(200000),
   monthly: z.number().int().min(0).default(2000000),
@@ -31,6 +33,8 @@ export const task = z.object({
     .uuid()
     .default(() => randomUUID()),
   prompt: text,
+  adaptive: z.boolean().default(false),
+  scope: v4.scope.optional(),
   file: z.string().uuid().optional(),
   skill: z.string().uuid().optional(),
   mode: z.enum(['quick', 'agent', 'super']).default('quick'),
@@ -89,6 +93,7 @@ export class Personal {
    `)
     migrate(this)
     operations(this)
+    v4.install(this)
     this.run("update personal_approval set status='cancelled' where action='google' and status='approved'")
     this.engine = new Engine({
       repo: this.store,
@@ -111,7 +116,13 @@ export class Personal {
     })
     for (const row of this.all("select * from personal_task where status='working'")) {
       const run = this.one('select * from agent_run where task=?', row.id)
+      this.run(
+        'update adaptive_run set remaining=max(0,remaining-max(0,?-started)),started=null where task=? and started is not null',
+        Date.now(),
+        row.id,
+      )
       const resume = !!(run && run.deadline > Date.now() && !JSON.parse(row.input).private)
+      if (!resume) v4.cancel(this, row.id)
       this.finish(row, 'failed', 'Interrupted. Review before retrying.', undefined, undefined, resume)
       if (resume) {
         this.control(row.id, 'retry')
@@ -160,6 +171,7 @@ export class Personal {
       )
         throw Error('Select Agent and enable the offline sandbox for ZIP projects')
 
+      if (input.adaptive) v4.admit(this, input)
       const at = now()
       // One execution thread per request. Conversation context is scoped to the source and chat.
       this.engine.receive({
@@ -205,7 +217,8 @@ export class Personal {
           id,
         )
         this.run("update personal_task set status='queued',result='',delivery='' where id=?", id)
-      } else if (action === 'stop' && ['queued', 'working', 'failed'].includes(row.status)) {
+      } else if (action === 'stop' && ['queued', 'working', 'failed', 'waiting'].includes(row.status)) {
+        v4.cancel(this, id)
         this.engine.stopTicket(row.ticket)
         transition(this, id, 'stopped')
         this.run("update personal_task set status='stopped' where id=?", id)
@@ -230,7 +243,7 @@ export class Personal {
       const spec = JSON.parse(row.input)
       if (spec.mode === 'agent' || spec.mode === 'super') {
         transition(this, row.id, status === 'done' ? 'completed' : status)
-        if (status === 'done') propose(this, spec, this.suggestions.get(row.id))
+        if (status === 'done' && !spec.adaptive) propose(this, spec, this.suggestions.get(row.id))
       }
       if (spec.skill && !retrying) {
         const column = status === 'done' ? 'success' : 'failure'
@@ -279,28 +292,56 @@ export class Personal {
     const ctrl = new AbortController()
     this.active.set(row.id, ctrl)
     const run = this.one('select * from agent_run where task=?', row.id)
-    const deadline = run?.deadline || Date.now() + 1800000
+    const adaptive = this.one('select * from adaptive_run where task=?', row.id)
+    // Keep the original allowance as the accounting baseline across waits.
+    // A lower operator limit changes dispatch deadlines, never the time already spent.
+    const started = Date.now()
+    const deadline = adaptive
+      ? started +
+        Math.min(
+          adaptive.remaining,
+          v4.budget(this, row.id).minutes * 60000 -
+            (JSON.parse(adaptive.policy).limits.minutes * 60000 - adaptive.remaining),
+        )
+      : run?.deadline || Date.now() + 1800000
+    if (adaptive) this.run('update adaptive_run set started=?,resuming=0 where task=?', started, row.id)
     if (run) this.run('update agent_run set deadline=? where task=?', deadline, row.id)
     const timer = setTimeout(() => ctrl.abort(Error('Task timeout')), Math.max(0, deadline - Date.now()))
     try {
       this.store.atomic(() => {
         const t = this.store.tickets.get(row.ticket)!
-        this.engine.assignmentStarted(t.id, t.assignments.at(-1)!.id)
-        this.engine.inputsDelivered(t.id, t.assignments.at(-1)!.id, t.undelivered)
-        this.engine.inputsRead(
-          t.id,
-          t.inputs.filter((x) => x.kind === 'trigger').map((x) => x.id),
-        )
+        if (!adaptive?.resuming) {
+          this.engine.assignmentStarted(t.id, t.assignments.at(-1)!.id)
+          this.engine.inputsDelivered(t.id, t.assignments.at(-1)!.id, t.undelivered)
+          this.engine.inputsRead(
+            t.id,
+            t.inputs.filter((x) => x.kind === 'trigger').map((x) => x.id),
+          )
+        }
         this.run("update personal_task set status='working' where id=?", row.id)
       })
       const input = task.parse(JSON.parse(row.input))
+      if (deadline <= Date.now()) throw Error('Task timeout')
       const result = await execute(this, input, row.source, ctrl.signal)
-      const pdf = input.pdf ? await convert('report', Buffer.from(result)) : undefined
+      const pdf = input.pdf && !input.adaptive ? await convert('report', Buffer.from(result)) : undefined
       ctrl.signal.throwIfAborted()
-      const spreadsheet = input.spreadsheet ? await convert('workbook', Buffer.from(result)) : undefined
+      const spreadsheet =
+        input.spreadsheet && !input.adaptive ? await convert('workbook', Buffer.from(result)) : undefined
       ctrl.signal.throwIfAborted()
       this.finish(row, 'done', result, pdf, spreadsheet)
     } catch (e) {
+      if (adaptive) {
+        if (e instanceof v4.Waiting && !ctrl.signal.aborted) {
+          v4.suspend(this, row.id, started + adaptive.remaining)
+          return
+        }
+        v4.cancel(this, row.id)
+        this.run(
+          'update adaptive_run set remaining=max(0,?),started=null where task=?',
+          started + adaptive.remaining - Date.now(),
+          row.id,
+        )
+      }
       const message = e instanceof Error ? e.message.slice(0, 250) : 'Worker failed'
       const retry =
         run &&
@@ -319,6 +360,7 @@ export class Personal {
         }
       })
     } finally {
+      if (adaptive) this.run('update adaptive_run set started=null where task=?', row.id)
       clearTimeout(timer)
       ctrl.abort()
       this.lessons.delete(row.id)
@@ -330,6 +372,14 @@ export class Personal {
   }
   pump() {
     expire(this)
+    v4.wake(this)
+    for (const a of this.all(
+      'select task,remaining,policy,started from adaptive_run where started is not null',
+    )) {
+      const elapsed = JSON.parse(a.policy).limits.minutes * 60000 - a.remaining + Date.now() - a.started
+      if (elapsed >= v4.budget(this, a.task).minutes * 60000)
+        this.active.get(a.task)?.abort(Error('Task timeout'))
+    }
     const timestamp = Date.now()
     for (const lease of this.all(
       'select * from agent_lease where deadline<? or heartbeat<?',
@@ -348,7 +398,7 @@ export class Personal {
     if (cfg.paused) return
     this.due()
     for (const row of this.all(
-      "select a.* from personal_task a where a.status='queued' and not exists (select 1 from personal_task b where b.thread=a.thread and b.source=a.source and b.rowid<a.rowid and b.status in ('working','queued')) order by case json_extract(a.input,'$.priority') when 'high' then 0 when 'low' then 2 else 1 end,a.rowid limit ?",
+      "select a.* from personal_task a where a.status='queued' and not exists (select 1 from personal_task b where b.thread=a.thread and b.source=a.source and b.rowid<a.rowid and b.status in ('working','queued','waiting')) order by case json_extract(a.input,'$.priority') when 'high' then 0 when 'low' then 2 else 1 end,a.rowid limit ?",
       Math.max(0, cfg.concurrency - this.active.size),
     )) {
       if (!this.active.has(row.id)) void this.work(row).catch(() => this.log('worker.error', row.id))
@@ -497,6 +547,18 @@ export class Personal {
             throw Error('Google unavailable')
           if (row.action === 'backup-drive')
             this.run("insert or replace into personal_kv values('backup.drive',?)", row.payload)
+        } else if (row.action === 'template') v4.activate(this, p)
+        else if (row.action === 'scope') {
+          if (
+            this.config.paused ||
+            !this.one(
+              "select 1 from tool_operation where approval=? and task=? and id=? and status='awaiting_approval'",
+              id,
+              p.task,
+              p.operation,
+            )
+          )
+            throw Error('Invalid transition')
         } else if (row.action === 'form') {
           this.log('form.approved', id)
         } else if (row.action === 'schedule')

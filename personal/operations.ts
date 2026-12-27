@@ -22,6 +22,7 @@ export const notices = {
   backup: 'Backup failed',
   budget: 'Token budget warning',
   approval: 'Approval needed',
+  question: 'Task needs your input',
 }
 export function notify(app: Personal, kind: keyof typeof notices, id: string) {
   const enabled =

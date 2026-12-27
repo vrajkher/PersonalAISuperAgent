@@ -368,3 +368,60 @@ it('inspects ZIPs only through the sandbox before generating code', async () => 
     sandbox.mockRestore()
   }
 })
+
+it.runIf(!!binary())(
+  'runs adaptive decisions through restricted Harness sessions and consumes real tool receipts',
+  async () => {
+    const file = app.file('note.txt', Buffer.from('example'), 'verified fixture')
+    const q = task.parse({ prompt: 'Read note', file, mode: 'super', adaptive: true })
+    app.submit(q)
+    const job = {
+      name: 'Evidence reader',
+      expertise: 'Citation checks',
+      job: 'Read source-1',
+      instructions: 'Quote it',
+      needs: [],
+      requestedTools: ['document.read'],
+      requestedSkills: [],
+      expectedOutput: 'quote',
+      successCriteria: ['matches'],
+    }
+    let n = 0
+    const outputs = [
+      () => ({ criteria: 'source verified', jobs: [job] }),
+      () => ({
+        action: 'use_tool',
+        tool: 'document.read',
+        purpose: 'Inspect note',
+        input: { source: 'source-1' },
+      }),
+      () => ({
+        action: 'finish',
+        answer: 'verified fixture',
+        receipts: [app.one('select id from tool_operation')!.id],
+        artifacts: [],
+      }),
+      () => ({
+        pass: true,
+        answer: 'verified fixture',
+        receipts: [app.one('select id from tool_operation')!.id],
+        artifacts: [],
+        jobs: [],
+      }),
+    ]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_, opts) => {
+        const request = JSON.parse(opts.body)
+        expect(request.tools ?? []).toEqual([])
+        if (n === 2) expect(opts.body).toContain('verified fixture')
+        return response(JSON.stringify(outputs[n++]!()))
+      }),
+    )
+    await app.work(app.one('select * from personal_task')!)
+    expect(app.one('select result from personal_task')!.result).toBe('verified fixture')
+    expect(n).toBe(4)
+    expect(app.one("select count(*) n from personal_usage where role='specialist:1'")!.n).toBe(2)
+  },
+  50000,
+)

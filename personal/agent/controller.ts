@@ -1,3 +1,4 @@
+import { budget } from './adaptive-store.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
@@ -149,8 +150,10 @@ export class Run {
     while (app.workerCount >= app.config.concurrency || app.config.paused)
       await delay(100, undefined, { signal })
     signal.throwIfAborted()
-    if (app.one('select count(*) n from agent_step where task=?', q.id)!.n >= 30)
-      throw Error('30 step limit reached')
+    const max = budget(app, q.id).steps
+    const reserve = q.adaptive && role !== 'review' ? 1 : 0
+    if (app.one('select count(*) n from agent_step where task=?', q.id)!.n >= max - reserve)
+      throw Error('Step limit reached')
     const id = randomUUID()
     app.run(
       "insert into agent_step values(?,?,?,?,?,?,'working',?,null,null,null)",
@@ -217,8 +220,9 @@ export class Run {
     if (this.app.one('select 1 from agent_repair where task=? and reason=?', this.q.id, reason)) return
 
     const row = this.app.one(
-      'update agent_run set repairs=repairs+1 where task=? and repairs<5 returning repairs',
+      'update agent_run set repairs=repairs+1 where task=? and repairs<? returning repairs',
       this.q.id,
+      budget(this.app, this.q.id).repairs,
     )
     if (!row) throw Error('Repair limit reached. Inspect the worker output.')
     this.app.run('insert into agent_repair values(?,?)', this.q.id, reason)

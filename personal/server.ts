@@ -1,3 +1,5 @@
+import { adaptiveEnabled, answer, wake } from './agent/adaptive-store.ts'
+import { proposeTemplate, receipts } from './agent/adaptive.ts'
 import { snapshot } from './operations.ts'
 import {
   connect,
@@ -60,6 +62,19 @@ function state() {
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
+    adaptiveEnabled: adaptiveEnabled(),
+    agents: app.all('select * from role_template order by at desc'),
+    questions: app.all("select id,task,question from tool_operation where status='question'"),
+    roles: app
+      .all(
+        `select r.*, (select sum(charged) from personal_usage where task=r.task and role='specialist:'||r.n) tokens,
+     (select case when count(usd)=count(*) then sum(usd) end from personal_usage where task=r.task and role='specialist:'||r.n) cost
+     from role_instance r where task in (select id from personal_task order by rowid desc limit 50) order by rowid desc`,
+      )
+      .map(({ answer, ...r }) => r),
+    tools: app.all(
+      'select id,task,worker,turn,tool,purpose,status,approval,at,ended from tool_operation order by rowid desc limit 250',
+    ),
     notificationsEnabled: env.TELEGRAM_NOTIFICATIONS === '1',
     notifications: app.all('select * from notification order by rowid desc limit 50'),
     backups: app.all('select * from backup_log order by rowid desc limit 30'),
@@ -146,6 +161,10 @@ async function action(route: string, b: any) {
         }),
       }
     }
+    case 'agents/proposals': {
+      const { project, ...proposal } = b
+      return proposeTemplate(app, task.parse({ prompt: 'Synthetic role trial', project }), proposal)
+    }
     case 'chat':
       if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
       return { id: app.submit(task.parse(b)) }
@@ -154,9 +173,11 @@ async function action(route: string, b: any) {
         app.configure({ ...app.config, paused: true })
         for (const c of app.trials.values()) c.abort()
         app.run(
-          "update personal_approval set status='cancelled' where action in ('google','form','backup-drive') and status in ('pending','approved')",
+          "update personal_approval set status='cancelled' where action in ('google','form','backup-drive','scope','template') and status in ('pending','approved')",
         )
-        for (const r of app.all("select id from personal_task where status in ('working','queued')"))
+        for (const r of app.all(
+          "select id from personal_task where status in ('working','queued','waiting')",
+        ))
           app.control(r.id, 'stop')
       } else app.control(uuid.parse(b.id), z.enum(['stop', 'retry']).parse(b.action))
       break
@@ -276,6 +297,7 @@ async function action(route: string, b: any) {
     case 'approvals':
       app.approve(uuid.parse(b.id), z.boolean().parse(b.accept))
       if (b.accept) await deliver(app, b.id)
+      wake(app)
       break
     case 'delete': {
       const id = uuid.parse(b.id),
@@ -359,9 +381,18 @@ const server = createServer(async (req, res) => {
       if (route === 'skills/versions') return json(state().skills)
       if (route === 'browser/sessions')
         return json(app.all("select task,id,status,started,ended from agent_step where role='browser'"))
-      const match = /^tasks\/([a-f0-9-]+)\/(plan|steps|artifacts|events)$/.exec(route)
+      const match = /^tasks\/([a-f0-9-]+)\/(plan|steps|artifacts|events|tools)$/.exec(route)
       if (match) {
         const id = uuid.parse(match[1])
+        if (match[2] === 'tools') return json(receipts(app, id))
+        if (match[2] === 'plan' && app.one('select 1 from adaptive_run where task=?', id))
+          return json({
+            run: app.one('select revision,criteria from adaptive_run where task=?', id),
+            roles: app.all(
+              'select id,n,definition,revision,parent,status from role_instance where task=? order by n',
+              id,
+            ),
+          })
         if (match[2] === 'artifacts')
           return json(
             app.all(
@@ -450,6 +481,11 @@ const server = createServer(async (req, res) => {
       return json({ ok: true })
     }
     if (route === 'integrations/google/connect') return json(connect(session))
+    const reply = /^tasks\/([a-f0-9-]+)\/answer$/.exec(route)
+    if (reply) {
+      answer(app, uuid.parse(reply[1]), body)
+      return json({ ok: true })
+    }
     const resume = /^tasks\/([a-f0-9-]+)\/resume$/.exec(route)
     const decision = /^approvals\/([a-f0-9-]+)\/decision$/.exec(route)
     if (resume) return json(await action('tasks', { action: 'retry', id: resume[1] }))

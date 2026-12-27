@@ -1,6 +1,6 @@
 # RAJ V4 Technical Plan — Dynamic Agent Roles and Autonomous Tool Selection
 
-**Status** · Proposed design for Personal mode. No V4 runtime changes are included in this document.
+**Status** · Original design for Personal mode. See the [V4 operator guide](v4.md) for the implemented behavior and live verification steps.
 
 **Baseline** · [PersonalAISuperAgent V3 at 1597b5c](https://github.com/vrajkher/PersonalAISuperAgent/tree/1597b5c) · [V3 operator guide](https://github.com/vrajkher/PersonalAISuperAgent/blob/1597b5c/docs/v3.md)
 
