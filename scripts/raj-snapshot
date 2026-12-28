@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Offline V5 upgrade checkpoint. Never write decrypted secrets into the checkout."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+os.umask(0o077)
+repo = Path(__file__).resolve().parent.parent
+parser = argparse.ArgumentParser()
+parser.add_argument('mode', choices=['save','restore'])
+parser.add_argument('directory', type=Path)
+parser.add_argument('--home', type=Path, default=Path(os.getenv('RAJ_HOME', Path.home()/'.raj-personal')))
+parser.add_argument('--config', type=Path)
+args = parser.parse_args()
+home = args.home.resolve()
+bundle = args.directory.resolve()
+config = args.config.resolve() if args.config else home/'local.env'
+key = Path(os.environ['RAJ_BACKUP_KEY_FILE']).resolve()
+if key.stat().st_mode & 0o077 or key.stat().st_size < 16:
+    raise SystemExit('Use a private backup passphrase file of at least 16 bytes.')
+if bundle.is_relative_to(repo) or bundle.is_relative_to(home) or home.is_relative_to(repo):
+    raise SystemExit('Keep the snapshot and data outside the checkout and separate from each other.')
+def database(mode, dest):
+    subprocess.run(['python3',repo/'personal/backup.py',mode,dest,bundle/'personal.gpg'],check=True)
+def secret(mode, src, dest):
+    if dest.exists():
+        raise SystemExit('Refusing to overwrite '+str(dest))
+    subprocess.run(['gpg','--batch','--no-symkey-cache','--pinentry-mode','loopback',
+        '--passphrase-file',key,'--output',dest,mode,src],check=True)
+if args.mode=='save':
+    if not config.is_file() or not (home/'personal.sqlite').is_file():
+        raise SystemExit('Missing config or database')
+    bundle.mkdir(mode=0o700,parents=True,exist_ok=False)
+    database('backup',home/'personal.sqlite')
+    secret('--symmetric',config,bundle/'config.gpg')
+    with tempfile.TemporaryDirectory(dir=bundle) as d:
+        database('restore',Path(d)/'test.sqlite')
+        secret('--decrypt',bundle/'config.gpg',Path(d)/'test.env')
+        if (Path(d)/'test.env').read_bytes()!=config.read_bytes():
+            raise SystemExit('Config verification failed')
+    (bundle/'verified').touch()
+    print('Verified database and configuration. Keep the passphrase separate.')
+else:
+    if home.exists() or config.exists() or not (bundle/'verified').exists():
+        raise SystemExit('Restore only verified snapshots to fresh locations.')
+    home.mkdir(mode=0o700,parents=True)
+    database('restore',home/'personal.sqlite')
+    secret('--decrypt',bundle/'config.gpg',config)
+    print('Restored paused. Review schedules and reconnect Google before resuming.')

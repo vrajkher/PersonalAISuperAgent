@@ -3,7 +3,8 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, unlink, stat, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { india, now, type Personal } from './runtime.ts'
+import { india, now } from './clock.ts'
+import type { Personal } from './runtime.ts'
 import { backupUpload } from './google.ts'
 
 export function operations(app: Personal) {

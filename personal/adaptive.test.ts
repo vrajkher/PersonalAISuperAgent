@@ -316,3 +316,303 @@ it('blocks dependent jobs when a worker repeatedly returns malformed decisions',
   expect(app.one('select answer from role_instance where n=2')?.answer).toBeNull()
   expect(app.workerCount).toBe(0)
 })
+
+import { controlTeam, searchHistory, compact } from './agent/team.ts'
+import { grants, proposePlugin, discover } from './agent/plugins.ts'
+import { preview } from './agent/office.ts'
+
+it('delivers directed messages to a finished worker and gets a reply before review', async () => {
+  submit()
+  const jobs = [job, { ...job, name: 'Auditor', needs: [1] }]
+  const spy = turns(
+    { ...plan, jobs },
+    finish,
+    { action: 'message', to: 1, body: 'Check order 21' },
+    finish,
+    { action: 'message', to: 2, body: 'Confirmed 21' },
+    finish,
+    finish,
+    review,
+  )
+  await execute()
+  expect(row().result).toBe('done')
+  expect(spy.mock.calls[4]?.[5]).toContain('Check order 21')
+  expect(spy.mock.calls[6]?.[5]).toContain('Confirmed 21')
+  expect(app.all('select * from team_mail where seen is not null')).toHaveLength(2)
+  expect(app.workerCount).toBe(0)
+})
+it('hands work to an existing specialist without transferring grants', async () => {
+  submit()
+  const spy = turns(
+    { ...plan, jobs: [job, { ...job, name: 'Reader', needs: [1], requestedTools: [] }] },
+    { action: 'handoff', to: 2, body: 'Verify the citation' },
+    finish,
+    review,
+  )
+  await execute()
+  expect(row().result).toBe('done')
+  expect(spy.mock.calls[2]?.[5]).toContain('Verify the citation')
+  expect(spy.mock.calls[2]?.[5]).toContain('"tools":{}')
+})
+it('rejects invented team recipients', async () => {
+  submit()
+  turns(plan, { action: 'message', to: 2, body: 'Who?' })
+  await execute()
+  expect(row().result).toContain('Unknown team member')
+  expect(app.all('select * from team_mail')).toHaveLength(0)
+})
+it('pauses at a worker boundary, frees slots and resumes after restart', async () => {
+  const id = submit()
+  const spy = turns(
+    plan,
+    () => {
+      controlTeam(app, { id, n: 1, action: 'pause' })
+      return finish
+    },
+    review,
+  )
+  await execute()
+  expect(row().status).toBe('waiting')
+  expect(app.workerCount).toBe(0)
+  app.store.db.close()
+  app = new Personal(join(dir, 'db'))
+  wake(app)
+  expect(row().status).toBe('waiting')
+  controlTeam(app, { id, n: 1, action: 'resume' })
+  expect(row().status).toBe('queued')
+  await execute()
+  expect(row().result).toBe('done')
+  expect(spy).toHaveBeenCalledTimes(3)
+})
+it('skips paused jobs and orders queued work without mutating its scope', async () => {
+  const first = submit(),
+    second = submit(),
+    third = submit()
+  controlTeam(app, { id: first, action: 'pause' })
+  controlTeam(app, { id: third, action: 'priority', priority: 'high' })
+  app.configure({ concurrency: 1 })
+  const work = vi.spyOn(app, 'work').mockImplementation(async () => {})
+  app.pump()
+  expect(work.mock.calls[0]![0].id).toBe(third)
+  expect(work.mock.calls.flat().map((r) => r.id)).not.toContain(second)
+})
+it('searches project history and forks without inheriting tools or private results', async () => {
+  const id = submit({ project: 'A', prompt: 'ગુજરાતી રિપોર્ટ', scope: { writes: 'a@example.org' } })
+  turns(plan, finish, { ...review, answer: 'project result' }, plan, finish, review)
+  await execute()
+  expect(searchHistory(app, { project: 'A', q: 'ગુજરાતી' })).toHaveLength(1)
+  expect(searchHistory(app, { project: 'B', q: 'ગુજરાતી' })).toHaveLength(0)
+  expect(() => submit({ project: 'B', scope: { prior: id } })).toThrow()
+  expect(() => submit({ project: 'A', private: true, scope: { prior: id } })).toThrow()
+  const fork = submit({ project: 'A', scope: { prior: id } })
+  const spec = JSON.parse(app.one('select input from personal_task where id=?', fork)!.input)
+  expect(spec.scope.writes).toBeUndefined()
+  expect(spec.thread).not.toBe(row().thread)
+  expect(app.one('select policy from adaptive_run where task=?', fork)?.policy).toContain('project result')
+  const secret = submit({ private: true, project: 'A', prompt: 'Confidential' })
+  await app.work(app.one('select * from personal_task where id=?', secret)!)
+  expect(searchHistory(app, { project: 'A', q: 'Confidential' })).toHaveLength(0)
+})
+it('preserves older evidence and settings-based model routing', () => {
+  const rows = compact([
+    { id: 'a', output: 'Page 12 ' + 'A'.repeat(19000) },
+    { id: 'b', output: 'B'.repeat(19000) },
+  ])
+  expect(rows[0]!.output).toContain('Page 12')
+  expect(rows[0]!.truncated).toBe(true)
+  app.configure({ routing: { review: 'deepseek-flash', manager: 'deepseek-v4-pro' } })
+  expect(harness.routeModel(app, 'x', 'x', 'review')).toBe('deepseek-flash')
+  expect(harness.routeModel(app, 'x', 'x', 'manager')).toBe('deepseek-v4-pro')
+})
+it.each(['approve', 'revoke', 'reject', 'timeout'])(
+  'binds a custom API request to one task and one owner decision %s',
+  async (mode) => {
+    vi.stubEnv(
+      'RAJ_CONNECTORS',
+      JSON.stringify([
+        {
+          kind: 'json',
+          name: 'inventory',
+          url: 'https://example.org/api',
+          tools: ['stock'],
+          tokenEnv: 'RAJ_PLUGIN_STOCK',
+        },
+      ]),
+    )
+    vi.stubEnv('RAJ_PLUGIN_STOCK', 'fake-key')
+    const grant = await proposePlugin(app, { project: 'A', server: 'inventory', tool: 'stock' })
+    expect(grants(app)).toHaveLength(0)
+    app.approve(grant.id, true)
+    const plugin = grants(app)[0].id
+    expect(() => submit({ project: 'B', scope: { plugins: [plugin] } })).toThrow()
+    submit({ project: 'A', scope: { plugins: [plugin] } })
+    const fetcher = vi.fn(async () => {
+      if (mode === 'timeout') throw Error('offline')
+      return Response.json({ qty: 4 })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    turns(
+      { ...plan, jobs: [{ ...job, requestedTools: ['plugin.call'] }] },
+      use('plugin.call', { grant: plugin, args: { item: 'paper' } }),
+      finish,
+      review,
+    )
+    await execute()
+    expect(row().status).toBe('waiting')
+    expect(fetcher).not.toHaveBeenCalled()
+    const op = app.one("select * from personal_approval where action='scope'")!
+    expect(op.payload).toContain('https://example.org/api')
+    expect(op.payload).not.toContain('fake-key')
+    app.approve(op.id, mode !== 'reject')
+    expect(() => app.approve(op.id, true)).toThrow()
+    if (mode === 'revoke') app.run('delete from plugin_grant')
+    wake(app)
+    await execute()
+    expect(fetcher).toHaveBeenCalledTimes(['timeout', 'approve'].includes(mode) ? 1 : 0)
+    if (mode === 'approve') expect(row().result).toBe('done')
+    if (mode === 'timeout') expect(app.one('select status from tool_operation')?.status).toBe('unknown')
+  },
+)
+it('discovers only operator-permitted MCP tools and honors session IDs', async () => {
+  vi.stubEnv(
+    'RAJ_CONNECTORS',
+    JSON.stringify([{ kind: 'mcp', name: 'm', url: 'https://example.org/mcp', tools: ['find'] }]),
+  )
+  const calls: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url, init) => {
+      const { id, method } = JSON.parse(init.body)
+      calls.push(method)
+      if (method === 'initialize')
+        return Response.json(
+          { jsonrpc: '2.0', id, result: { protocolVersion: '2025-06-18' } },
+          { headers: { 'Mcp-Session-Id': 'abc' } },
+        )
+      expect(init.headers['Mcp-Session-Id']).toBe('abc')
+      if (!id) return new Response(null, { status: 202 })
+      return new Response(
+        'data: ' +
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            result: { tools: ['find', 'no'].map((name) => ({ name, inputSchema: { type: 'object' } })) },
+          }) +
+          '\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }),
+  )
+  expect((await discover('m')).map((t) => t.name)).toEqual(['find'])
+  expect(calls).toEqual(['initialize', 'notifications/initialized', 'tools/list'])
+})
+it('creates PowerPoint slides, edits a new Word copy and renders a visual preview', async () => {
+  const deck = await convert('slides', Buffer.from('One\nfirst\n---\nTwo\nsecond'))
+  expect((await convert('pptx', deck)).toString()).toContain('Slide 2')
+  const file = app.file('source.docx', await convert('word', Buffer.from('Hello')), 'Hello')
+  submit({ file, office: 'docx' })
+  const reports = () => app.all('select file from agent_artifact').map((r) => r.file)
+  turns(
+    { ...plan, jobs: [{ ...job, requestedTools: ['docx.edit'] }] },
+    use('docx.edit', { source: 'source-1', find: 'Hello', replace: 'ગુજરાતી' }),
+    () => ({ ...finish, artifacts: reports() }),
+    () => ({ ...review, artifacts: reports() }),
+  )
+  await execute()
+  expect(row().result).toBe('done')
+  const id = reports()[0]
+  expect(app.one('select body from personal_search where id=?', id)?.body).toContain('ગુજરાતી')
+  expect(app.one('select body from personal_search where id=?', file)?.body).toBe('Hello')
+  const image = await preview(app, id, 1)
+  expect(image.data.startsWith('iVBOR')).toBe(true)
+  const scan = JSON.parse((await convert('inspect', Buffer.from(image.data, 'base64'))).toString())
+  expect(scan.gridRGB).toHaveLength(9)
+}, 30000)
+it('writes verified numeric formulas, keeping unknown formulas inert', async () => {
+  const buf = await convert(
+    'workbook',
+    Buffer.from('|Line|Value|\n|A|125|\n|B|75|\n|Total|=SUM(B2:B3)|\n|Other|=1+2|'),
+  )
+  const data = (await convert('xlsx', buf)).toString()
+  expect(data).toContain('Total\t200')
+  expect(data).toContain('Other\t=1+2')
+}, 15000)
+
+it('publishes board updates visible to subsequent workers', async () => {
+  submit()
+  const jobs = [job, { ...job, name: 'Review', needs: [1] }]
+  const spy = turns(
+    { ...plan, jobs },
+    { action: 'update_board', body: 'Evidence found on page 4' },
+    finish,
+    finish,
+    review,
+  )
+  await execute()
+  expect(row().result).toBe('done')
+  expect(spy.mock.calls[3]?.[5]).toContain('Evidence found on page 4')
+})
+it('blocks circular handoffs', async () => {
+  submit()
+  turns(
+    { ...plan, jobs: [job, { ...job, needs: [1] }] },
+    { action: 'handoff', to: 2, body: 'check' },
+    { action: 'handoff', to: 1, body: 'again' },
+  )
+  await execute()
+  expect(row().result).toContain('Circular reassignment')
+})
+it('runs approved MCP calls once using discovered inputs', async () => {
+  vi.stubEnv(
+    'RAJ_CONNECTORS',
+    JSON.stringify([{ name: 'supply', kind: 'mcp', url: 'https://example.org/mcp', tools: ['lookup'] }]),
+  )
+  const calls: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url, init) => {
+      const { method, id, params } = JSON.parse(init.body)
+      calls.push(method)
+      if (!id) return new Response(null, { status: 202 })
+      if (method === 'tools/call') expect(params).toEqual({ name: 'lookup', arguments: { id: 7 } })
+      const result =
+        method === 'initialize'
+          ? { protocolVersion: '2025-06-18' }
+          : method === 'tools/list'
+            ? { tools: [{ name: 'lookup', inputSchema: { type: 'object' } }] }
+            : { content: [{ type: 'text', text: 'Balance 44' }] }
+      return Response.json({ jsonrpc: '2.0', id, result })
+    }),
+  )
+  const { id } = await proposePlugin(app, { server: 'supply', tool: 'lookup' })
+  app.approve(id, true)
+  const grant = grants(app)[0].id
+  submit({ scope: { plugins: [grant] } })
+  const spy = turns(
+    { ...plan, jobs: [{ ...job, requestedTools: ['plugin.call'] }] },
+    use('plugin.call', { grant, args: { id: 7 } }),
+    finish,
+    review,
+  )
+  await execute()
+  expect(calls).not.toContain('tools/call')
+  app.approve(app.one("select id from personal_approval where action='scope'")!.id, true)
+  wake(app)
+  await execute()
+  expect(spy.mock.calls[2]?.[5]).toContain('Balance 44')
+  expect(calls.filter((c) => c === 'tools/call')).toHaveLength(1)
+})
+it('blocks links not present in the selected page after granting scope', async () => {
+  submit({ url: 'https://example.org/start' })
+  turns(
+    { ...plan, jobs: [{ ...job, requestedTools: ['web.follow'] }] },
+    use('web.follow', { url: 'https://example.org/other' }),
+    finish,
+    review,
+  )
+  await execute()
+  app.approve(app.one("select id from personal_approval where action='scope'")!.id, true)
+  wake(app)
+  await execute()
+  expect(app.one('select status from tool_operation')!.status).toBe('denied')
+})

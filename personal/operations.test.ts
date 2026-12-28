@@ -55,7 +55,7 @@ it.each([3, 4])(
         expect(copy.one("select body from personal_note where kind='memory'")?.body).toBe('Gujarati')
         expect(copy.one("select body from personal_note where kind='skill'")?.body).toBe('Cite pages')
         expect(copy.one("select enabled from personal_schedule where id='reminder'")?.enabled).toBe(0)
-        expect(copy.one("select value from personal_kv where id='personal.schema'")?.value).toBe('4')
+        expect(copy.one("select value from personal_kv where id='personal.schema'")?.value).toBe('5')
         expect(copy.all('select status from tool_operation order by turn').map((r) => r.status)).toEqual(
           version === 3 ? [] : ['cancelled', 'unknown'],
         )

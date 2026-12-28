@@ -238,6 +238,23 @@ export function Control({ page, data, open, l, send }: Props) {
                       <small className={'badge ' + p.status}>{p.status}</small>
                     </div>
                     {p.job}
+                    {data.tools
+                      .filter(
+                        (o: Row) =>
+                          o.tool === 'team.update' &&
+                          data.roles.some((r: Row) => r.id === o.worker && r.task === t.id && r.n === p.n),
+                      )
+                      .slice(0, 1)
+                      .map((o: Row) => (
+                        <p key={o.id}>{o.purpose}</p>
+                      ))}
+                    {data.mail
+                      .filter((m: Row) => m.task === t.id && m.sender === p.n && m.kind === 'handoff')
+                      .map((m: Row) => (
+                        <p key={m.seq}>
+                          {l('Reassigned to', 'કામ સોંપ્યું')} #{m.recipient} · {m.body}
+                        </p>
+                      ))}
                     <br />
                     {p.needs !== '[]' && (
                       <small>

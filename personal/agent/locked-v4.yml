@@ -1,0 +1,12 @@
+# Workers propose operations. Only the RAJ controller can execute them.
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: sandbox-policy
+  config:
+    mode: read-only

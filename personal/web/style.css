@@ -374,3 +374,13 @@ article,
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
+.preview {
+  width: 100%;
+  min-width: 0;
+}
+.preview img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-top: 12px;
+}

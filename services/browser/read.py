@@ -52,14 +52,16 @@ def render(data):
         page.set_content(data.decode('utf-8','replace'),wait_until='domcontentloaded',timeout=8000)
         text=page.locator('body').inner_text()[:16000]
         links=page.locator('a[href]').evaluate_all('els=>els.slice(0,30).map(a=>[a.innerText,a.getAttribute("href")])')
+        # Extract visible tabular data without running publisher scripts.
+        tables=page.locator('table').evaluate_all('tables=>tables.slice(0,6).map(t=>Array.from(t.rows).slice(0,80).map(r=>Array.from(r.cells).slice(0,16).map(c=>c.innerText.slice(0,180))))')
         image=page.screenshot(timeout=6000)
         b.close()
-        return dict(links=[pair[1] for pair in links],body=text+'\n'+json.dumps(links,ensure_ascii=False)[:3000],image=base64.b64encode(image).decode())
+        return dict(tables=json.dumps(tables,ensure_ascii=False)[:14000],links=[pair[1] for pair in links],body=text+'\n'+json.dumps(links,ensure_ascii=False)[:3000],image=base64.b64encode(image).decode())
 
 if __name__=='__main__':
     request=json.load(sys.stdin)
     url=request['url']
-    kind,data=fetch(url,allowed=urlsplit(url).hostname if request.get('linked') else None)
+    kind,data=fetch(url,allowed=urlsplit(url).hostname if request.get('linked') or request.get('sameHost') else None)
     if request.get('linkedChild') and kind!='application/pdf':raise ValueError('PDF required')
     if kind=='application/pdf':
         from pypdf import PdfReader
@@ -68,6 +70,13 @@ if __name__=='__main__':
     elif kind=='text/html':
         page=render(data)
         links=[]
+        candidates=[]
+        for item in page['links']:
+            href=urljoin(url,item)
+            u=urlsplit(href)
+            if u.scheme=='https' and u.netloc==urlsplit(url).netloc and len(href)<=500 and href not in candidates:
+                candidates.append(href)
+        page['candidates']=candidates[:10]
         if request.get('linked'):
             for item in page['links']:
                 href=urljoin(url,item)

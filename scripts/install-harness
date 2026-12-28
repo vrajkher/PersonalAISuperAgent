@@ -1,4 +1,32 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-npm install --prefix .harness --omit=dev --no-fund --no-audit --save-exact @deepseek-ai/dsh@0.2.1-rc.3
+# Stop the server first. Never overwrite the working runtime on an install error.
+stage=$(mktemp -d ./.harness.XXXXXXXX)
+trap 'rm -r -- "$stage"' EXIT
+if [ "${1:-}" = "--rollback" ]; then
+  test -x .harness.previous/node_modules/.bin/dsh || { echo 'No previous runtime' >&2; exit 1; }
+  mv .harness "$stage/current"
+  mv .harness.previous .harness || { mv "$stage/current" .harness; exit 1; }
+  mv "$stage/current" .harness.previous
+  exit
+fi
+mkdir "$stage/runtime"
+cp scripts/harness/package*.json "$stage/runtime/"
+npm ci --prefix "$stage/runtime" --ignore-scripts --omit=dev --no-fund --no-audit
+bin="$stage/runtime/node_modules/.bin/dsh"
+test "$("$bin" --version)" = 0.4.0-rc.1
+DSH_HOME="$PWD/$stage/config" "$bin" --profile sdk-minimal --patch personal/agent/locked.yml --dump-config >"$stage/profile" 2>"$stage/warnings"
+if [ -s "$stage/warnings" ]; then cat "$stage/warnings" >&2; exit 1; fi
+test "$(grep -c '^  disabled: true' "$stage/profile")" -ge 3
+grep -q 'mode: read-only' "$stage/profile"
+if [ -x .harness/node_modules/.bin/dsh ] && [ "$(.harness/node_modules/.bin/dsh --version)" = 0.4.0-rc.1 ]; then
+  mv .harness "$stage/same"
+  mv "$stage/runtime" .harness || { mv "$stage/same" .harness; exit 1; }
+  exit
+fi
+if [ -d .harness ]; then
+  if [ -d .harness.previous ]; then mv .harness.previous "$stage/older"; fi
+  mv .harness .harness.previous
+fi
+mv "$stage/runtime" .harness || { mv .harness.previous .harness; exit 1; }

@@ -323,6 +323,13 @@ export async function deliver(app: Personal, ref: string) {
         b.version,
         b.tool,
       )
+      if (
+        app.one(
+          'select 1 from team_hold h join role_instance r on h.task=r.task where r.id=? and h.n in (0,r.n)',
+          b.worker,
+        )
+      )
+        throw Error('Paused')
       if (!op || !adaptiveEnabled() || b.version !== 1) throw Error('Cancelled')
       const q = JSON.parse(op.input)
       policy(app, q)

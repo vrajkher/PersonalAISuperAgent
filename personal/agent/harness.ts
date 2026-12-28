@@ -1,14 +1,14 @@
 import { budget } from './adaptive-store.ts'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, existsSync } from 'node:fs'
+import { mkdirSync, existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { resolve, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Personal } from '../runtime.ts'
-import { india } from '../runtime.ts'
+import { india } from '../clock.ts'
 
 export function binary() {
   const bin = process.env.RAJ_DSH_BIN || resolve('.harness/node_modules/.bin/dsh')
@@ -53,7 +53,7 @@ export async function session(
   const work = join(app.home, 'sessions', task, id)
   mkdirSync(work, { recursive: true, mode: 0o700 })
   const token = randomUUID(),
-    model = role === 'review' || role === 'code' ? 'deepseek-v4-pro' : app.config.model
+    model = routeModel(app, task, id, role)
   const cancel = new AbortController(),
     signal = AbortSignal.any([stop, cancel.signal, AbortSignal.timeout(120000)])
   let used = false,
@@ -158,7 +158,7 @@ export async function session(
   const address = gateway.address() as { port: number }
   try {
     signal.throwIfAborted()
-    const proc = spawn(bin, ['--profile', 'sdk-minimal', '--patch', resolve('personal/agent/locked.yml')], {
+    const proc = spawn(bin, ['--profile', 'sdk-minimal', '--patch', profile(bin)], {
       cwd: work,
       signal,
       env: {
@@ -219,4 +219,35 @@ export async function session(
     gateway.closeAllConnections()
     gateway.close()
   }
+}
+
+// Allow the previous runtime during an explicit rollback. Always reject model-facing tools at the gateway.
+export function harnessVersion(bin = binary()) {
+  try {
+    return String(
+      JSON.parse(readFileSync(resolve(dirname(bin), '../@deepseek-ai/dsh/package.json'), 'utf8')).version,
+    )
+  } catch {
+    return 'unknown'
+  }
+}
+function profile(bin: string) {
+  return resolve(
+    harnessVersion(bin) === '0.2.1-rc.3' ? 'personal/agent/locked-v4.yml' : 'personal/agent/locked.yml',
+  )
+}
+
+export function routeModel(app: Personal, task: string, id: string, role: string) {
+  const cfg = app.config
+  const choice = cfg.routing?.[role as 'manager' | 'specialist' | 'review']
+  if (choice && choice !== 'auto') return choice
+  if (role === 'review' || role === 'code') return 'deepseek-v4-pro'
+  const name = app.one('select name from agent_step where id=?', id)?.name
+  const n = name?.match(/^adaptive-(\d+)-/)?.[1]
+  if (n) {
+    const def = app.one('select definition from role_instance where task=? and n=?', task, +n)?.definition
+    if (def && JSON.parse(def).requestedTools.some((t: string) => ['python.run', 'terminal.run'].includes(t)))
+      return 'deepseek-v4-pro'
+  }
+  return cfg.model
 }

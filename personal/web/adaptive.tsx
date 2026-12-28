@@ -1,9 +1,10 @@
+import { Board, JobControl } from './v5.tsx'
 import React, { useState } from 'react'
 type R = Record<string, any>
 type Props = {
   data: R
   l: (en: string, gu: string) => string
-  send: (path: string, b: R, after?: () => void) => Promise<void>
+  send: (path: string, b: R, after?: (r: any) => void) => Promise<void>
   open: (n: number) => void
 }
 export function Inspector({ data, l, send, open, library = false }: Props & { library?: boolean }) {
@@ -56,6 +57,7 @@ export function Inspector({ data, l, send, open, library = false }: Props & { li
           return (
             <article key={t.id}>
               <strong>{t.input.prompt}</strong> · {t.status}
+              <Board {...{ data, t, l, send }} />
               {data.questions
                 .filter((q: R) => q.task === t.id)
                 .map((q: R) => (
@@ -87,6 +89,7 @@ export function Inspector({ data, l, send, open, library = false }: Props & { li
                       tokens ·{' '}
                       {r.cost == null ? l('Price unavailable', 'કિંમત ઉપલબ્ધ નથી') : '$' + r.cost.toFixed(5)}
                     </small>
+                    {r.status !== 'done' && <JobControl {...{ data, l, send, t }} n={r.n} />}
                     <p>{d.expertise}</p>
                     <p>{d.job}</p>
                     <p>{d.instructions}</p>

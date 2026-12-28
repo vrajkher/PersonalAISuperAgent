@@ -1,8 +1,8 @@
-# RAJ Personal AI Super Agent V4
+# RAJ Personal AI Super Agent V5
 
 A private, single-owner assistant built on the DeepSeek Super-agent ticket engine. Personal mode works without Git, a repository or bot credentials. Quick chat uses DeepSeek directly. Agent and Super Agent run independent DeepSeek Harness (DSH) sessions. The original DeepSeek Harness plugin is available separately for repository work.
 
-**[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [V4 Adaptive](docs/v4.md) · [V3 setup, Google and backups](docs/v3.md) · [Workers and tools](docs/v2.md) · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)
+**[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [V5 setup, team and rollback](docs/v5.md) · [V4 Adaptive](docs/v4.md) · [V3 setup, Google and backups](docs/v3.md) · [Workers and tools](docs/v2.md) · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)
 
 ## How it works
 
@@ -12,6 +12,10 @@ A private, single-owner assistant built on the DeepSeek Super-agent ticket engin
 4. **Review** the result in Chat or Tasks. Select **PDF** before sending to get a downloadable report. Check **Usage** for token counts. Scheduled results appear in Tasks.
 
 DeepSeek receives the request context. Use the sample file below before trying private data. A new chat starts a new conversation, while preferences saved in Memory still apply.
+
+## V5 team and document tools
+
+V5 pins DeepSeek Harness 0.4.0-rc.1 for Personal mode. Adaptive workers can send targeted messages, update the shared board and hand off work. Search previous answers by project, start a new task from a result, preview documents and choose Word or PowerPoint output. Connect selected MCP or custom HTTPS tools under **Integrations**. Check [upgrade and recovery steps](docs/v5.md#upgrade-verify-and-roll-back) before updating an existing instance.
 
 ## Try Adaptive mode
 

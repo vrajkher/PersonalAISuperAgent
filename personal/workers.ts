@@ -2,7 +2,8 @@ import { adaptive } from './agent/adaptive.ts'
 import { readGoogle } from './google.ts'
 import { Run, preferences } from './agent/controller.ts'
 import { randomUUID } from 'node:crypto'
-import { india, type Personal, type Input } from './runtime.ts'
+import { india } from './clock.ts'
+import type { Personal, Input } from './runtime.ts'
 
 export const roles = {
   Manager: 'Answer directly. For larger requests provide a concrete plan and deliverable.',
@@ -48,13 +49,11 @@ export async function search(query: string, signal: AbortSignal, structured = fa
   const data = (await res.json()) as any
   if (structured)
     return JSON.stringify(
-      (data.web?.results ?? [])
-        .slice(0, 6)
-        .map((r: any) => ({
-          title: String(r.title).slice(0, 180),
-          url: String(r.url).slice(0, 2000),
-          description: String(r.description).slice(0, 500),
-        })),
+      (data.web?.results ?? []).slice(0, 6).map((r: any) => ({
+        title: String(r.title).slice(0, 180),
+        url: String(r.url).slice(0, 2000),
+        description: String(r.description).slice(0, 500),
+      })),
     )
   return (
     data.web?.results

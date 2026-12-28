@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
 import type { Personal, Input } from '../runtime.ts'
-import { now } from '../runtime.ts'
+import { now } from '../clock.ts'
 
 function dockerEnv() {
   return {
@@ -125,13 +125,20 @@ export function artifact(app: Personal, id: string, name: string, buf: Buffer, b
     return file
   })
 }
-export async function browse(app: Personal, q: Input, stop: AbortSignal, child = false) {
+export async function browse(
+  app: Personal,
+  q: Input,
+  stop: AbortSignal,
+  child = false,
+  tables = false,
+  sameHost = false,
+) {
   const py = process.env.RAJ_BROWSER_PYTHON || '.venv/bin/python'
   if (!existsSync(py)) throw Error('Install the Playwright browser runner first')
   const res = await spawnLimited(
     py,
     ['-I', 'services/browser/read.py'],
-    JSON.stringify({ url: q.url, linked: q.linked, linkedChild: child }),
+    JSON.stringify({ url: q.url, linked: q.linked, linkedChild: child, sameHost }),
     AbortSignal.any([stop, AbortSignal.timeout(45000)]),
     {
       PATH: '/usr/local/bin:/usr/bin:/bin',
@@ -144,8 +151,10 @@ export async function browse(app: Personal, q: Input, stop: AbortSignal, child =
   )
   const page = z
     .object({
+      candidates: z.array(z.string().max(500)).max(10).optional(),
       links: z.array(z.string().url()).max(3).optional(),
       body: z.string(),
+      tables: z.string().optional(),
       image: z.string().optional(),
       pdf: z.string().optional(),
     })
@@ -161,6 +170,7 @@ export async function browse(app: Personal, q: Input, stop: AbortSignal, child =
       Buffer.from(page.pdf, 'base64'),
       page.body,
     )
+  if (tables) return page.tables ?? 'No tables'
   const linked: string[] = []
   if (q.linked && !child)
     for (const url of page.links ?? []) {
@@ -169,6 +179,7 @@ export async function browse(app: Personal, q: Input, stop: AbortSignal, child =
     }
   return JSON.stringify({
     url: q.url,
+    candidates: q.adaptive ? page.candidates : undefined,
     text: page.body.slice(0, child ? 2200 : linked.length ? 4500 : 9000),
     linked: linked.map((s) => JSON.parse(s)),
   })

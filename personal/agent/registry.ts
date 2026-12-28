@@ -1,3 +1,4 @@
+import { formats, report, attachment, type Format } from './office.ts'
 import { z } from 'zod'
 import { existsSync } from 'node:fs'
 import { convert } from '../docs.ts'
@@ -9,7 +10,7 @@ import { preferences } from './controller.ts'
 import { files, policy, hash } from './adaptive-store.ts'
 
 export type Context = { app: Personal; q: Input; worker: string; signal: AbortSignal }
-type Effect = 'local' | 'network' | 'sandbox' | 'approval'
+type Effect = 'remote' | 'local' | 'network' | 'sandbox' | 'approval'
 const empty = z.object({}).strict(),
   text = z.string().trim().min(1).max(16000)
 const key = z.string().regex(/^[\w-]{1,200}$/)
@@ -85,23 +86,62 @@ register(
   async ({ app, q }) =>
     app.one("select body from personal_note where kind='skill' and id=?", q.skill)?.body ?? denied(),
 )
-for (const kind of ['xlsx', 'pdf']) {
+const hints = {
+  xlsx: 'Use a Markdown table with header. Numeric cells and =SUM(B2:B4), COUNT, MIN, MAX, AVERAGE over earlier rows supported.',
+  pdf: 'Create a PDF report.',
+  docx: 'Create Word with # headings and - bullets.',
+  pptx: 'Create 1-25 slides separated by a line of three dashes. Each slide has title then 1-7 short lines, max 850 characters.',
+}
+for (const kind of Object.keys(formats) as Format[]) {
   register(
     kind + '.create',
-    'Create a local report {body:string}, use Markdown tables for XLSX',
+    hints[kind] + ' {body:string}',
     'local',
     z.object({ body: text }).strict(),
     () => true,
-    async ({ app, q, signal }, a, id) => {
-      const data = await convert(kind === 'xlsx' ? 'workbook' : 'report', Buffer.from(a.body))
-      const check = (await convert(kind, data)).toString()
-      if (!check.trim() || !data.length) throw Error('Unreadable report')
-      signal.throwIfAborted()
-      const ref = artifact(app, q.id, 'Report-' + id.slice(0, 8) + '.' + kind, data, a.body)
-      return JSON.stringify({ artifact: ref, kind, preview: check.slice(0, 3000) })
-    },
+    async ({ app, q, signal }, a, id) => report(app, q, signal, id, kind, a.body),
   )
 }
+const handle = z.string().regex(/^source-[1-6]$/)
+register(
+  'document.convert',
+  'Convert selected text into PDF, DOCX, XLSX or PPTX {source,format}. Layout is rebuilt.',
+  'local',
+  z.object({ source: handle, format: z.enum(['pdf', 'docx', 'xlsx', 'pptx']) }).strict(),
+  ({ q }) => files(q).length > 0,
+  async ({ app, q, signal }, a, id) => {
+    const f = attachment(app, q, a.source)
+    if (!f.body.trim() || f.body.length > 32000 || /\.zip$/i.test(f.name)) return denied()
+    return report(app, q, signal, id, a.format, f.body)
+  },
+)
+register(
+  'docx.edit',
+  'Edit Word text in a new document using literal replacements {source,find,replace}. Formatting rebuilt.',
+  'local',
+  z.object({ source: handle, find: text.max(500), replace: z.string().max(1000) }).strict(),
+  ({ q }) => files(q).length > 0,
+  async ({ app, q, signal }, a, id) => {
+    const f = attachment(app, q, a.source)
+    if (!/\.docx$/i.test(f.name) || !f.body.includes(a.find) || f.body.length > 32000) return denied()
+    const result = f.body.replaceAll(a.find, () => a.replace)
+    if (result.length > 64000) return denied()
+    return report(app, q, signal, id, 'docx', result)
+  },
+)
+register(
+  'image.inspect',
+  'Analyze screenshot text and position, size and colors. {source,page?} for PNG, JPEG or PDF.',
+  'local',
+  z.object({ source: handle, page: z.number().int().positive().max(500).default(1) }).strict(),
+  ({ q }) => files(q).length > 0,
+  async ({ app, q }, a) => {
+    const f = attachment(app, q, a.source)
+    if (!/\.(jpe?g|png|pdf)$/i.test(f.name)) return denied()
+    const data = /\.pdf$/i.test(f.name) ? await convert('preview-' + a.page, f.data) : f.data
+    return (await convert('inspect', data)).toString().slice(0, 16000)
+  },
+)
 register(
   'web.search',
   'Public search {query?:string}, default uses owner prompt. A changed query requires approval.',
@@ -233,3 +273,40 @@ for (const [tool, type, usage, schema] of writes) {
 export function catalog(ctx: Context) {
   return Object.fromEntries([...registry].filter(([, v]) => v.available(ctx)).map(([k, v]) => [k, v.usage]))
 }
+
+import { chosen, invoke, pluginCall } from './plugins.ts'
+register(
+  'plugin.call',
+  'Propose a selected connector call {grant:allowedId,args:object}. Every request needs owner approval.',
+  'remote',
+  pluginCall,
+  ({ app, q }) => chosen(app, q).length > 0,
+  ({ app, q, signal }, a, id) => invoke(app, q, signal, id, a),
+  () => true,
+)
+register(
+  'web.tables',
+  'Extract rows and columns from the owner URL {}',
+  'network',
+  empty,
+  ({ q }) => !!q.url,
+  ({ app, q, signal }) => browse(app, q, signal, false, true),
+)
+
+register(
+  'web.follow',
+  'Follow a same-origin link in candidates from web.read or web.follow after approval {url}',
+  'network',
+  z.object({ url: z.string().url().startsWith('https://').max(500) }).strict(),
+  ({ q }) => !!q.url,
+  async ({ app, q, worker, signal }, a) => {
+    if (!q.url || new URL(q.url).origin !== new URL(a.url).origin) return denied()
+    const links = app.all(
+      "select output from tool_operation where worker=? and tool in ('web.read','web.follow') and status='succeeded'",
+      worker,
+    )
+    if (!links.some((r) => JSON.parse(r.output).candidates?.includes(a.url))) return denied()
+    return browse(app, { ...q, url: a.url, linked: false }, signal, false, false, true)
+  },
+  () => true,
+)

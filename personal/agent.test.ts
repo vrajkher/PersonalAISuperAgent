@@ -425,3 +425,57 @@ it.runIf(!!binary())(
   },
   50000,
 )
+
+it.runIf(!!binary())(
+  'routes a real Harness team handoff and board update through isolated sessions',
+  async () => {
+    app.configure({
+      routing: { manager: 'deepseek-v4-pro', specialist: 'deepseek-flash', review: 'deepseek-v4-pro' },
+    })
+    const q = task.parse({ mode: 'super', adaptive: true, private: true, prompt: 'Verify the total' })
+    const base = {
+      name: 'Calculator',
+      expertise: 'Math',
+      job: 'Sum',
+      instructions: 'Verify',
+      needs: [],
+      requestedSkills: [],
+      requestedTools: [],
+      expectedOutput: 'total',
+      successCriteria: ['checked'],
+    }
+    const turns = [
+      { criteria: 'accurate', jobs: [base, { ...base, name: 'Verifier', needs: [1] }] },
+      { action: 'update_board', body: 'First pass ready' },
+      { action: 'handoff', to: 2, body: 'Confirm amount 200' },
+      { action: 'finish', answer: '200', receipts: [], artifacts: [] },
+      { pass: true, answer: '200', jobs: [], receipts: [], artifacts: [] },
+    ]
+    const models: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_, opts) => {
+        const req = JSON.parse(opts.body)
+        expect(req.tools ?? []).toHaveLength(0)
+        if (models.length === 3) {
+          expect(opts.body).toContain('First pass ready')
+          expect(opts.body).toContain('Confirm amount 200')
+        }
+        models.push(req.model)
+        return response(JSON.stringify(turns.shift()))
+      }),
+    )
+    app.submit(q)
+    await app.work(app.one('select * from personal_task')!)
+    expect(app.one('select result from personal_task')?.result).toBe('200')
+    expect(models).toEqual([
+      'deepseek-v4-pro',
+      'deepseek-flash',
+      'deepseek-flash',
+      'deepseek-flash',
+      'deepseek-v4-pro',
+    ])
+    expect(app.one('select count(*) n from agent_lease')?.n).toBe(0)
+  },
+  50000,
+)

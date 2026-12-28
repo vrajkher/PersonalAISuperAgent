@@ -15,6 +15,6 @@ RUN --mount=type=bind,target=/project --mount=type=secret,id=ca set -eu; \
     python3 -m venv .venv; \
     .venv/bin/pip install --no-cache-dir -r services/documents/requirements.txt -r services/browser/requirements.txt; \
     chmod -R a+rX /app; mkdir /data; chown node:node /data; runuser -u node -- node personal/image-smoke.mjs
-ENV RAJ_HOME=/data/raj RAJ_BIND=0.0.0.0 PORT=3090
+ENV RAJ_DSH_BIN=/app/.harness/node_modules/.bin/dsh RAJ_HOME=/data/raj RAJ_BIND=0.0.0.0 PORT=3090
 USER node
 CMD ["node","dist/server.mjs"]

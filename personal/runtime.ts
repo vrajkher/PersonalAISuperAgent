@@ -1,3 +1,7 @@
+import { now, india } from './clock.ts'
+export { now, india }
+import { activatePlugin, chosen } from './agent/plugins.ts'
+import { installTeam } from './agent/team.ts'
 import * as v4 from './agent/adaptive-store.ts'
 import { operations, notify } from './operations.ts'
 import { source as googleSource, requestGoogle, googleStatus } from './google.ts'
@@ -10,8 +14,6 @@ import { z } from 'zod'
 import { convert } from './docs.ts'
 import { execute } from './workers.ts'
 
-export const now = () => new Date().toISOString()
-export const india = (ms = Date.now()) => new Date(ms + 19800000).toISOString().slice(0, 16)
 const text = z.string().trim().min(1).max(12000)
 export const settings = z.object({
   mode: z.enum(['off', 'observe', 'auto']).default('observe'),
@@ -21,6 +23,13 @@ export const settings = z.object({
   daily: z.number().int().min(0).default(200000),
   monthly: z.number().int().min(0).default(2000000),
   instructions: z.string().max(3000).default(''),
+  routing: z
+    .object({
+      manager: z.enum(['auto', 'deepseek-flash', 'deepseek-v4-pro']).default('auto'),
+      specialist: z.enum(['auto', 'deepseek-flash', 'deepseek-v4-pro']).default('auto'),
+      review: z.enum(['auto', 'deepseek-flash', 'deepseek-v4-pro']).default('auto'),
+    })
+    .optional(),
   model: z.enum(['deepseek-flash', 'deepseek-v4-pro']).default('deepseek-flash'),
 })
 export const task = z.object({
@@ -56,6 +65,7 @@ export const task = z.object({
     .optional(),
   driveAccount: z.string().email().optional(),
   research: z.boolean().default(false),
+  office: z.enum(['docx', 'pptx']).optional(),
   spreadsheet: z.boolean().default(false),
   linked: z.boolean().default(false),
   pdf: z.boolean().default(false),
@@ -94,6 +104,7 @@ export class Personal {
     migrate(this)
     operations(this)
     v4.install(this)
+    installTeam(this)
     this.run("update personal_approval set status='cancelled' where action='google' and status='approved'")
     this.engine = new Engine({
       repo: this.store,
@@ -171,7 +182,10 @@ export class Personal {
       )
         throw Error('Select Agent and enable the offline sandbox for ZIP projects')
 
-      if (input.adaptive) v4.admit(this, input)
+      if (input.adaptive) {
+        chosen(this, input)
+        v4.admit(this, input)
+      }
       const at = now()
       // One execution thread per request. Conversation context is scoped to the source and chat.
       this.engine.receive({
@@ -398,7 +412,7 @@ export class Personal {
     if (cfg.paused) return
     this.due()
     for (const row of this.all(
-      "select a.* from personal_task a where a.status='queued' and not exists (select 1 from personal_task b where b.thread=a.thread and b.source=a.source and b.rowid<a.rowid and b.status in ('working','queued','waiting')) order by case json_extract(a.input,'$.priority') when 'high' then 0 when 'low' then 2 else 1 end,a.rowid limit ?",
+      "select a.* from personal_task a where a.status='queued' and not exists (select 1 from personal_task b where b.thread=a.thread and b.source=a.source and b.rowid<a.rowid and b.status in ('working','queued','waiting')) and not exists(select 1 from team_hold where task=a.id and n=0) order by coalesce((select rank from job_priority where task=a.id),case json_extract(a.input,'$.priority') when 'high' then 0 when 'low' then 2 else 1 end),a.rowid limit ?",
       Math.max(0, cfg.concurrency - this.active.size),
     )) {
       if (!this.active.has(row.id)) void this.work(row).catch(() => this.log('worker.error', row.id))
@@ -547,7 +561,8 @@ export class Personal {
             throw Error('Google unavailable')
           if (row.action === 'backup-drive')
             this.run("insert or replace into personal_kv values('backup.drive',?)", row.payload)
-        } else if (row.action === 'template') v4.activate(this, p)
+        } else if (row.action === 'plugin') activatePlugin(this, p)
+        else if (row.action === 'template') v4.activate(this, p)
         else if (row.action === 'scope') {
           if (
             this.config.paused ||

@@ -12,8 +12,9 @@ class ReadTest(unittest.TestCase):
         for link in ['http://example.org','file:///etc/hosts','https://example.org:1234/']:
             with self.assertRaises(ValueError): fetch(link)
     def test_offline_snapshot(self):
-        page=render(b'<body>Example<script>document.body.innerText="changed"</script></body>')
+        page=render(b'<body>Example<table><tr><td>Rs 200</td></tr></table><script>document.body.innerText="changed"</script></body>')
         self.assertIn('Example',page['body'])
+        self.assertIn('Rs 200',page['tables'])
         self.assertNotIn('changed',page['body'])
         self.assertTrue(page['image'].startswith('iVBOR'))
 if __name__=='__main__':unittest.main()

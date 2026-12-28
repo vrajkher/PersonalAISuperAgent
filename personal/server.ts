@@ -1,3 +1,7 @@
+import { preview } from './agent/office.ts'
+import { harnessVersion } from './agent/harness.ts'
+import { controlTeam, searchHistory } from './agent/team.ts'
+import { endpoints, proposePlugin, discover, grants } from './agent/plugins.ts'
 import { adaptiveEnabled, answer, wake } from './agent/adaptive-store.ts'
 import { proposeTemplate, receipts } from './agent/adaptive.ts'
 import { snapshot } from './operations.ts'
@@ -43,6 +47,7 @@ void sandboxReady().then((ok) => {
 })
 const integrations = {
   harness: !!binary(),
+  harnessVersion: harnessVersion(),
   deepseek: !!env.DEEPSEEK_API_KEY,
   telegram: tg,
   search: !!env.BRAVE_SEARCH_KEY,
@@ -63,6 +68,17 @@ function state() {
   return {
     tasks,
     adaptiveEnabled: adaptiveEnabled(),
+    connectors: endpoints().map(({ name, kind, url }) => ({ name, kind, url })),
+    plugins: grants(app).map(({ version, ...g }) => g),
+    mail: app.all('select * from team_mail order by seq desc limit 200'),
+    holds: app.all('select * from team_hold'),
+    priorities: app.all(
+      "select j.* from job_priority j join personal_task t on t.id=j.task where t.status='queued'",
+    ),
+    analytics: app.all(
+      'select model,role,sum(charged) tokens,count(*) calls,case when count(usd)=count(*) then sum(usd) end usd from personal_usage where day like ? group by model,role order by tokens desc',
+      india().slice(0, 7) + '%',
+    ),
     agents: app.all('select * from role_template order by at desc'),
     questions: app.all("select id,task,question from tool_operation where status='question'"),
     roles: app
@@ -165,6 +181,18 @@ async function action(route: string, b: any) {
       const { project, ...proposal } = b
       return proposeTemplate(app, task.parse({ prompt: 'Synthetic role trial', project }), proposal)
     }
+    case 'history/search':
+      return searchHistory(app, b)
+    case 'team/control':
+      controlTeam(app, b)
+      break
+    case 'plugins/discover':
+      return discover(b.server)
+    case 'plugins/propose':
+      return proposePlugin(app, b)
+    case 'plugins/remove':
+      app.run('delete from plugin_grant where plugin=?', uuid.parse(b.id))
+      break
     case 'chat':
       if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
       return { id: app.submit(task.parse(b)) }
@@ -173,7 +201,7 @@ async function action(route: string, b: any) {
         app.configure({ ...app.config, paused: true })
         for (const c of app.trials.values()) c.abort()
         app.run(
-          "update personal_approval set status='cancelled' where action in ('google','form','backup-drive','scope','template') and status in ('pending','approved')",
+          "update personal_approval set status='cancelled' where action in ('google','form','backup-drive','scope','template','plugin') and status in ('pending','approved')",
         )
         for (const r of app.all(
           "select id from personal_task where status in ('working','queued','waiting')",
@@ -312,6 +340,15 @@ async function action(route: string, b: any) {
       app.approval('delete', { kind, id, ...row })
       break
     }
+    case 'preview': {
+      if (conversions >= 2) throw Error('Busy')
+      conversions++
+      try {
+        return await preview(app, uuid.parse(b.id), z.number().int().min(1).max(500).parse(b.page))
+      } finally {
+        conversions--
+      }
+    }
     case 'knowledge': {
       const name = title.parse(b.name).replace(/[\\/\x00-\x1f]/g, '_')
       const kind = extname(name).slice(1).toLowerCase()
@@ -320,7 +357,7 @@ async function action(route: string, b: any) {
         if (zip.length > 10485760 || zip.readUInt32LE() !== 0x04034b50) throw Error('Invalid project ZIP')
         return { id: app.file(name, zip, 'Project ZIP. Extract only in the offline sandbox.') }
       }
-      if (!['txt', 'md', 'csv', 'pdf', 'xlsx', 'docx', 'jpg', 'jpeg', 'png'].includes(kind))
+      if (!['txt', 'md', 'csv', 'pdf', 'xlsx', 'docx', 'pptx', 'jpg', 'jpeg', 'png'].includes(kind))
         throw Error('Unsupported file type')
       const buf = Buffer.from(z.string().parse(b.data), 'base64')
       if (buf.length > 10485760 || conversions >= 2) throw Error('File too large or busy')
@@ -353,7 +390,7 @@ const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
   )
   const json = (data: unknown, code = 200) => {
     res.writeHead(code, { 'Content-Type': 'application/json' })

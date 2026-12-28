@@ -2,7 +2,8 @@ import { budget } from './adaptive-store.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { now, type Input, type Personal } from '../runtime.ts'
+import { now } from '../clock.ts'
+import type { Input, Personal } from '../runtime.ts'
 import { session } from './harness.ts'
 import { inspectProject } from './project.ts'
 import { artifact, browse, sandbox } from './tools.ts'
@@ -136,7 +137,17 @@ export class Run {
     tool?: (signal: AbortSignal) => Promise<string>,
   ): Promise<string> {
     const { app, q, signal } = this
-    const sig = hash(JSON.stringify([name, role, content, q.file, app.config.model, app.config.instructions]))
+    const sig = hash(
+      JSON.stringify([
+        name,
+        role,
+        content,
+        q.file,
+        app.config.model,
+        app.config.instructions,
+        ...(app.config.routing ? [app.config.routing] : []),
+      ]),
+    )
     signal.throwIfAborted()
     const cached = app.one(
       "select * from agent_step where task=? and signature=? and status='done'",

@@ -1,3 +1,4 @@
+import { prior } from './team.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Input, Personal } from '../runtime.ts'
 import { z } from 'zod'
@@ -21,6 +22,8 @@ export const limits = z.object({
 })
 export const scope = z
   .object({
+    prior: z.string().uuid().optional(),
+    plugins: z.array(z.string().uuid()).max(6).optional(),
     files: z.array(z.string().uuid()).max(5).default([]),
     writes: z.string().email().optional(),
     templates: z.array(z.string().uuid()).max(5).default([]),
@@ -74,7 +77,13 @@ export function admit(app: Personal, q: Input) {
     if (!t || q.private) throw Error('Unsupported template')
     return t
   })
-  const policy = { ...objects, library, limits: app.config.adaptiveLimits, scopeHash: hash(q) }
+  const policy = {
+    ...objects,
+    history: prior(app, q),
+    library,
+    limits: app.config.adaptiveLimits,
+    scopeHash: hash(q),
+  }
   app.run(
     'insert into adaptive_run(task,policy,remaining) values(?,?,?)',
     q.id,
@@ -93,6 +102,7 @@ export function policy(app: Personal, q: Input) {
     )
   )
     throw Error('Template changed. Start a new task.')
+  if (JSON.stringify(p.history) !== JSON.stringify(prior(app, q))) throw Error('History changed')
   if (p.scopeHash !== hash(q) || hash(resources(app, q)) !== hash({ sources: p.sources, skill: p.skill }))
     throw Error('Task resources changed. Start a new task.')
   return p
@@ -127,7 +137,7 @@ export function wake(app: Personal) {
  and a.status not in ('pending','sending') and (a.status!='approved' or a.action='scope')`,
     Date.now(),
   )
-  app.run(`update personal_task set status='queued' where status='waiting' and not exists
+  app.run(`update personal_task set status='queued' where status='waiting' and not exists(select 1 from team_hold where task=personal_task.id) and not exists
  (select 1 from tool_operation where task=personal_task.id and status in ('awaiting_approval','question'))`)
 }
 export function answer(app: Personal, id: string, raw: unknown) {
@@ -148,6 +158,9 @@ export function answer(app: Personal, id: string, raw: unknown) {
   wake(app)
 }
 export function cancel(app: Personal, id: string) {
+  app.run('delete from paused_turn where worker in (select id from role_instance where task=?)', id)
+  app.run('delete from team_hold where task=?', id)
+  app.run("update role_instance set status='cancelled' where task=? and status in ('working','waiting')", id)
   app.run(
     "update personal_approval set status='cancelled' where status in ('pending','approved') and id in (select approval from tool_operation where task=?)",
     id,

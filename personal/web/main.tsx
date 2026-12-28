@@ -1,3 +1,4 @@
+import { History, JobControl, Plugins, Preview } from './v5.tsx'
 import { Inspector } from './adaptive.tsx'
 import { Control, GoogleFields } from './control.tsx'
 import './style.css'
@@ -61,6 +62,8 @@ function App() {
     [thread, chat] = useState(crypto.randomUUID()),
     [prompt, write] = useState(''),
     [filter, find] = useState('')
+  const [prior, branch] = useState<R>()
+  const [project, workspace] = useState('')
   const [adaptive, adapt] = useState(false)
   const [mode, choose] = useState('quick')
   const [details, inspect] = useState<R[]>([])
@@ -172,6 +175,8 @@ function App() {
     </a>
   )
   function openChat(r: R) {
+    branch(undefined)
+    workspace(r.input.project || '')
     chat(r.thread)
     open(0)
   }
@@ -193,6 +198,7 @@ function App() {
           r.status === 'waiting' ? l('Input needed', 'જવાબ જરૂરી') : l('Inspect agents', 'સહાયકો જુઓ'),
           () => open(10),
         )}
+      <JobControl {...{ data, l, send }} t={r} />
       <small>{date(r.at)} IST</small>
       {r.status === 'failed' && r.result.startsWith('Clarification required:')
         ? button(l('Add details', 'વધુ માહિતી આપો'), () => {
@@ -243,6 +249,28 @@ function App() {
               'એજન્ટ રિપોર્ટ બનાવી શકે છે અને પસંદ કરેલી ફાઇલ, કૌશલ્ય અને લાગુ પડતી મેમરી વાંચી શકે છે. વેબ, Google કે કોડ માટે વિકલ્પ પસંદ કરો. બહાર ફેરફાર કરતાં પહેલાં મંજૂરી લેવાશે.',
             )}
           </p>
+          <label>
+            {l('Office output', 'Office ફાઇલ')}
+            <select name="office">
+              <option value="">—</option>
+              <option value="docx">Word</option>
+              <option value="pptx">PowerPoint</option>
+            </select>
+          </label>
+          {prior && (
+            <div>
+              {l('Use prior answer', 'પાછલો જવાબ વાપરો')} · {prior.prompt}{' '}
+              {button('×', () => branch(undefined))}
+            </div>
+          )}
+          {data.plugins
+            .filter((g: R) => g.project === project.trim())
+            .map((g: R) => (
+              <label key={g.id}>
+                <input type="checkbox" name={'plugin-' + g.id} />
+                {g.server} · {g.tool.name}
+              </label>
+            ))}
           {files.length > 1 && (
             <details>
               <summary>{l('Additional sources (up to 5)', 'વધારાની ફાઇલો (૫ સુધી)')}</summary>
@@ -322,7 +350,16 @@ function App() {
             <input name="driveFolder" placeholder="Drive folder ID · optional" />
           </>
         )}
-        <input name="project" maxLength={100} placeholder={l('Project name', 'પ્રોજેક્ટનું નામ')} />
+        <input
+          name="project"
+          value={project}
+          onChange={(e) => {
+            workspace(e.target.value)
+            branch(undefined)
+          }}
+          maxLength={100}
+          placeholder={l('Project name', 'પ્રોજેક્ટનું નામ')}
+        />
         <label>
           <input type="checkbox" name="private" />
           {l(
@@ -360,8 +397,13 @@ function App() {
   const flags = (b: R) => ({
     ...b,
     adaptive: !!b.adaptive,
+    office: b.adaptive ? b.office || undefined : undefined,
     scope: b.adaptive
       ? {
+          prior: prior?.id,
+          plugins: Object.keys(b)
+            .filter((k) => k.startsWith('plugin-'))
+            .map((k) => k.slice(7)),
           files: Object.keys(b)
             .filter((k) => k.startsWith('extra-'))
             .map((k) => k.slice(6)),
@@ -393,6 +435,8 @@ function App() {
         <button
           className="primary"
           onClick={() => {
+            branch(undefined)
+            workspace('')
             chat(crypto.randomUUID())
             write('')
             select('')
@@ -476,6 +520,7 @@ function App() {
                 className="composer"
                 onSubmit={form((b) =>
                   send('chat', { ...flags(b), id: crypto.randomUUID(), thread, prompt }, () => {
+                    branch(undefined)
                     write('')
                     select('')
                     window.scrollTo(0, document.body.scrollHeight)
@@ -523,6 +568,19 @@ function App() {
           )}
           {page === 1 && (
             <>
+              <History
+                {...{ l, send }}
+                fork={(r) => {
+                  branch(r)
+                  workspace(r.project)
+                  chat(crypto.randomUUID())
+                  select('')
+                  write('')
+                  choose('super')
+                  adapt(true)
+                  open(0)
+                }}
+              />
               <input placeholder="Search tasks" value={filter} onChange={(e) => find(e.target.value)} />
               {list(
                 tasks.filter((r: R) => JSON.stringify(r).toLowerCase().includes(filter.toLowerCase())),
@@ -541,7 +599,7 @@ function App() {
           )}
           {page === 2 && (
             <>
-              <p>PDF · XLSX · DOCX · CSV · TXT · MD · JPG · PNG · ZIP · 10 MB</p>
+              <p>PDF · XLSX · DOCX · PPTX · CSV · TXT · MD · JPG · PNG · ZIP · 10 MB</p>
               <input
                 type="file"
                 onChange={(e) => {
@@ -568,7 +626,7 @@ function App() {
               ))}
               {list(files, (f) => (
                 <div className="line">
-                  {download(f)}
+                  {download(f)} <Preview file={f} {...{ l, send }} />
                   {button('Attach', () => {
                     select(f.id)
                     open(0)
@@ -766,6 +824,7 @@ function App() {
               ))}
             </details>
           )}
+          {page === 12 && <Plugins {...{ data, l, send, open }} />}
           {page === 16 && <Inspector library {...{ data, l, send, open }} />}
           {page === 10 && (
             <>
@@ -864,6 +923,15 @@ function App() {
                 Today · {totals.find((r: R) => r.day === data.day)?.tokens ?? 0} / {config.daily}. Includes
                 reservations for interrupted calls.
               </p>
+              <details className="card">
+                <summary>{l('Monthly cost by model and role', 'મોડલ અને ભૂમિકા પ્રમાણે માસિક ખર્ચ')}</summary>
+                {data.analytics.map((r: R) => (
+                  <p key={r.model + r.role}>
+                    {r.model} · {r.role} · {r.calls} calls · {r.tokens} tokens ·{' '}
+                    {r.usd == null ? '—' : '$' + r.usd.toFixed(5)}
+                  </p>
+                ))}
+              </details>
               {list(usage, (r) => (
                 <>
                   {r.day} · {r.role} · {r.model}
@@ -878,19 +946,24 @@ function App() {
           )}
           {page === 9 && (
             <>
-              <h2>Connections</h2>
+              <h2>Connections · DSH {integrations.harnessVersion}</h2>
               <p>Configure server secrets in the private environment and restart.</p>
-              {Object.entries(integrations).map(([k, v]) => (
-                <p key={k}>
-                  {k} {badges((k === 'google' ? integrations.google.email : v) ? 'configured' : 'off')}
-                </p>
-              ))}
+              {Object.entries(integrations)
+                .filter(([k]) => k !== 'harnessVersion')
+                .map(([k, v]) => (
+                  <p key={k}>
+                    {k} {badges((k === 'google' ? integrations.google.email : v) ? 'configured' : 'off')}
+                  </p>
+                ))}
               <form
                 className="card"
                 key={versions[0]?.id ?? 0}
                 onSubmit={form((b) =>
                   send('settings', {
                     ...b,
+                    routing: Object.fromEntries(
+                      ['manager', 'specialist', 'review'].map((k) => [k, b['route-' + k]]),
+                    ),
                     adaptiveLimits: Object.fromEntries(
                       Object.keys(config.adaptiveLimits).map((k) => [k, Number(b['limit-' + k])]),
                     ),
@@ -908,6 +981,19 @@ function App() {
                     <option>deepseek-v4-pro</option>
                   </select>
                 </label>
+                <details>
+                  <summary>{l('Choose models per role', 'ભૂમિકા પ્રમાણે મોડલ')}</summary>
+                  {['manager', 'specialist', 'review'].map((k) => (
+                    <label key={k}>
+                      {k}
+                      <select name={'route-' + k} defaultValue={config.routing?.[k] || 'auto'}>
+                        <option>auto</option>
+                        <option>deepseek-flash</option>
+                        <option>deepseek-v4-pro</option>
+                      </select>
+                    </label>
+                  ))}
+                </details>
                 <label>
                   Proactive mode
                   <select name="mode" defaultValue={config.mode}>
