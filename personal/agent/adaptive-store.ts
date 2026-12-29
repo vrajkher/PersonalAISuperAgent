@@ -137,7 +137,7 @@ export function wake(app: Personal) {
  and a.status not in ('pending','sending') and (a.status!='approved' or a.action='scope')`,
     Date.now(),
   )
-  app.run(`update personal_task set status='queued' where status='waiting' and not exists(select 1 from team_hold where task=personal_task.id) and not exists
+  app.run(`update personal_task set status='queued' where status='waiting' and not exists(select 1 from ai_hold where task=personal_task.id and reason!='') and not exists(select 1 from team_hold where task=personal_task.id) and not exists
  (select 1 from tool_operation where task=personal_task.id and status in ('awaiting_approval','question'))`)
 }
 export function answer(app: Personal, id: string, raw: unknown) {

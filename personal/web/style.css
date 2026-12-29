@@ -384,3 +384,6 @@ article,
   height: auto;
   margin-top: 12px;
 }
+.provider { overflow-wrap: anywhere; }
+.provider select, .composer small { max-width: 100%; overflow-wrap: anywhere; }
+.provider .line { flex-wrap: wrap; }

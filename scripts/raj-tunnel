@@ -1,0 +1,9 @@
+#!/bin/sh
+# The browser sends a one-time code over SSH. No OAuth token files need copying.
+set -eu
+if [ "$#" -ne 1 ]; then
+  echo 'Usage: scripts/raj-tunnel user@vps-host' >&2
+  exit 2
+fi
+echo 'After SSH connects, open http://127.0.0.1:3090 on this computer. Press Ctrl+C to close the tunnel.'
+exec ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 127.0.0.1:3090:127.0.0.1:3090 -- "$1"

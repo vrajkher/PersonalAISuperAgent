@@ -1,3 +1,4 @@
+import { Accounts, RouteReviews, UsageLink, ModelOptions, modelLabel, enabled } from './providers.tsx'
 import { History, JobControl, Plugins, Preview } from './v5.tsx'
 import { Inspector } from './adaptive.tsx'
 import { Control, GoogleFields } from './control.tsx'
@@ -96,6 +97,15 @@ function App() {
     }
   }
   useEffect(() => {
+    if (location.hash.startsWith('#chatgpt-')) {
+      go(9)
+      if (location.hash === '#chatgpt-connected')
+        alert(
+          'ChatGPT connected. Eligible requests use your plan or credits. Choose a model and save settings.',
+        )
+      else err('ChatGPT sign-in incomplete. Check consent, then reconnect or refresh models.')
+      history.replaceState(null, '', '/')
+    }
     void refresh()
     const t = setInterval(refresh, 2200)
     return () => clearInterval(t)
@@ -158,6 +168,22 @@ function App() {
     )
   const { tasks, files, notes, integrations, config, approvals, schedules, events, usage, totals, versions } =
     data
+  const ready = enabled(data, config.model)
+  const selectedRoles = Object.entries(config.routing ?? {}).filter(([, v]) => v !== 'auto')
+  const scheduleModels = (id: string) => {
+    const saved = data.taskProfiles.find((r: R) => r.task === id)
+    if (!saved) return null
+    const cfg = JSON.parse(saved.data)
+    return (
+      <p>
+        {modelLabel(data, cfg.model)}{' '}
+        {Object.entries(cfg.routing ?? {})
+          .filter(([, v]) => v !== 'auto')
+          .map(([k, v]) => ' · ' + k + ' ' + modelLabel(data, String(v)))}
+      </p>
+    )
+  }
+  const agentReady = integrations.harness || config.model.startsWith('chatgpt:')
   const messages = tasks.filter((x: R) => x.thread === thread).reverse()
   const nav = gu ? names : pages
   const list = (rows: R[], render: (r: R) => React.ReactNode) =>
@@ -222,13 +248,19 @@ function App() {
     <div className="line">
       <select aria-label="Execution mode" name="mode" value={mode} onChange={(e) => choose(e.target.value)}>
         <option value="quick">{l('Quick chat', 'ઝડપી ચેટ')}</option>
-        <option value="agent" disabled={!integrations.harness}>
+        <option value="agent" disabled={!agentReady}>
           {l('Agent', 'એજન્ટ')}
         </option>
-        <option value="super" disabled={!integrations.harness}>
+        <option value="super" disabled={!agentReady}>
           {l('Super Agent', 'સુપર એજન્ટ')}
         </option>
       </select>
+      {mode !== 'quick' && (
+        <label>
+          <input type="checkbox" name="reviewTeam" defaultChecked={!!config.reviewTeam} />{' '}
+          {l('Review team models before work', 'કામ પહેલાં ટીમનાં મોડલ પસંદ કરો')}
+        </label>
+      )}
       {mode === 'super' && data.adaptiveEnabled && (
         <label>
           <input
@@ -343,8 +375,8 @@ function App() {
             <GoogleFields l={l} />
             <small>
               {l(
-                'Selected Google data goes to DeepSeek. For an upload request, select XLSX and enter a folder ID.',
-                'પસંદ કરેલી માહિતી DeepSeekને મોકલાશે. અપલોડ માટે XLSX પસંદ કરી ફોલ્ડર ID આપો.',
+                'Selected Google data goes to the selected providers. For an upload request, select XLSX and enter a folder ID.',
+                'પસંદ કરેલી માહિતી પસંદ કરેલા providerને મોકલાશે. અપલોડ માટે XLSX પસંદ કરી ફોલ્ડર ID આપો.',
               )}
             </small>
             <input name="driveFolder" placeholder="Drive folder ID · optional" />
@@ -381,8 +413,8 @@ function App() {
             {integrations.sandbox && (
               <small>
                 {l(
-                  'Source excerpts and console output go to DeepSeek. Remove secrets before upload.',
-                  'કોડના અંશ અને પરિણામ DeepSeekને મોકલાશે. અપલોડ પહેલાં ગુપ્ત માહિતી કાઢો.',
+                  'Source excerpts and console output go to the selected providers. Remove secrets before upload.',
+                  'કોડના અંશ અને પરિણામ પસંદ કરેલા providerને મોકલાશે. અપલોડ પહેલાં ગુપ્ત માહિતી કાઢો.',
                 )}
               </small>
             )}
@@ -397,6 +429,7 @@ function App() {
   const flags = (b: R) => ({
     ...b,
     adaptive: !!b.adaptive,
+    reviewTeam: !!b.reviewTeam,
     office: b.adaptive ? b.office || undefined : undefined,
     scope: b.adaptive
       ? {
@@ -479,12 +512,23 @@ function App() {
         </header>
         <section>
           {notice}
-          {!integrations.deepseek && (
+          {!ready && (
             <p className="banner">
-              {l('Connect DeepSeek to start AI replies.', 'જવાબ મેળવવા DeepSeek API key સેટ કરો.')}{' '}
+              {l(
+                'Connect ChatGPT or DeepSeek and select an available model.',
+                'ChatGPT અથવા DeepSeek જોડીને ઉપલબ્ધ મોડલ પસંદ કરો.',
+              )}{' '}
               {button(l('Settings', 'સેટિંગ્સ'), () => open(9))}
             </p>
           )}
+          {data.holdsAI.length > 0 && page !== 14 && (
+            <div className="banner">
+              {button(l('Review paused tasks', 'રોકાયેલાં કામ તપાસો') + ' · ' + data.holdsAI.length, () =>
+                open(14),
+              )}
+            </div>
+          )}
+          {page === 14 && <RouteReviews {...{ data, l, send }} />}
           {page !== 0 && <h1>{nav[page]}</h1>}
           {page >= 12 && <Control key={page} page={page} data={data} l={l} send={send} open={open} />}
           {page === 0 && (
@@ -527,6 +571,15 @@ function App() {
                   }),
                 )}
               >
+                <small>
+                  {modelLabel(data, config.model)}{' '}
+                  {config.model.startsWith('chatgpt:') && (
+                    <>
+                      {' '}
+                      · Using ChatGPT plan · <UsageLink />
+                    </>
+                  )}
+                </small>
                 <textarea
                   aria-label="Message"
                   placeholder={l('Ask RAJ anything…', 'RAJ ને પૂછો…')}
@@ -536,13 +589,15 @@ function App() {
                   onChange={(e) => write(e.target.value)}
                 />
                 {options}
+                {!!selectedRoles.length && (
+                  <small>
+                    Team · {selectedRoles.map(([k, v]) => k + ' ' + modelLabel(data, String(v))).join(' · ')}
+                  </small>
+                )}
                 <div className="line">
                   {button('＋ ' + l('Upload', 'અપલોડ'), () => open(2))}
                   <span className="space" />
-                  <button
-                    className="primary"
-                    disabled={!integrations.deepseek || config.paused || !prompt.trim()}
-                  >
+                  <button className="primary" disabled={!ready || config.paused || !prompt.trim()}>
                     {l('Send', 'મોકલો')} ↑
                   </button>
                 </div>
@@ -561,8 +616,8 @@ function App() {
                 </div>
               )}
               <small>
-                DeepSeek · Selected files and saved preferences are sent with your request. Web search sends
-                the query to Brave.
+                Selected providers receive attached files and saved preferences. Web search sends the query to
+                Brave.
               </small>
             </>
           )}
@@ -641,7 +696,7 @@ function App() {
               <p>
                 {page === 3
                   ? 'Approved preferences are used in matching projects. Keep secrets out.'
-                  : 'Submitting runs a paid synthetic trial with DeepSeek. Check its result in Approvals before activation.'}
+                  : 'Submitting runs a synthetic trial using your plan or API balance. Check its result in Approvals before activation.'}
               </p>
               <form
                 className="card"
@@ -749,14 +804,14 @@ function App() {
           )}
           {page === 5 && (
             <>
-              {integrations.deepseek && (
+              {ready && (
                 <form className="card" onSubmit={form((b) => send('plan-schedule', b, () => open(6)))}>
                   <input
                     name="request"
                     placeholder="દર સોમવારે સવારે ૯ વાગ્યે અઠવાડિયાનો પ્લાન બનાવો"
                     required
                   />
-                  <button>Draft schedule with DeepSeek</button>
+                  <button>Draft schedule with AI</button>
                 </form>
               )}
               <form
@@ -790,6 +845,7 @@ function App() {
               {list(schedules, (r) => (
                 <>
                   <strong>{JSON.parse(r.data).prompt}</strong>
+                  {scheduleModels(r.id)}
                   <p>
                     {r.due} IST · {JSON.parse(r.data).repeat}
                   </p>
@@ -804,6 +860,7 @@ function App() {
           {page === 6 &&
             list(approvals, (r) => (
               <>
+                {scheduleModels(r.id)}
                 <strong>{r.action}</strong> ·{' '}
                 <small>Expires {date(new Date(r.expires).toISOString())} IST</small>
                 <pre>{JSON.stringify(JSON.parse(r.payload), null, 2)}</pre>
@@ -869,7 +926,7 @@ function App() {
                 <>
                   <div className="line">
                     <strong>
-                      {w.name} · {w.role}
+                      {w.name} · {w.role} {w.model && ' · ' + modelLabel(data, w.model)}
                     </strong>
                     {badges(w.status)}
                   </div>
@@ -921,20 +978,20 @@ function App() {
               </h2>
               <p>
                 Today · {totals.find((r: R) => r.day === data.day)?.tokens ?? 0} / {config.daily}. Includes
-                reservations for interrupted calls.
+                reservations for interrupted calls. ChatGPT plan usage is shared across workers. <UsageLink />
               </p>
               <details className="card">
                 <summary>{l('Monthly cost by model and role', 'મોડલ અને ભૂમિકા પ્રમાણે માસિક ખર્ચ')}</summary>
                 {data.analytics.map((r: R) => (
                   <p key={r.model + r.role}>
-                    {r.model} · {r.role} · {r.calls} calls · {r.tokens} tokens ·{' '}
+                    {modelLabel(data, r.model)} · {r.role} · {r.calls} calls · {r.tokens} tokens ·{' '}
                     {r.usd == null ? '—' : '$' + r.usd.toFixed(5)}
                   </p>
                 ))}
               </details>
               {list(usage, (r) => (
                 <>
-                  {r.day} · {r.role} · {r.model}
+                  {r.day} · {r.role} · {modelLabel(data, r.model)}
                   <p>
                     {r.input ?? '—'} in / {r.output ?? '—'} out ·{' '}
                     {r.usd == null ? 'Price unavailable' : '$' + r.usd.toFixed(5)}
@@ -946,6 +1003,7 @@ function App() {
           )}
           {page === 9 && (
             <>
+              <Accounts {...{ data, l, send }} />
               <h2>Connections · DSH {integrations.harnessVersion}</h2>
               <p>Configure server secrets in the private environment and restart.</p>
               {Object.entries(integrations)
@@ -961,6 +1019,7 @@ function App() {
                 onSubmit={form((b) =>
                   send('settings', {
                     ...b,
+                    reviewTeam: !!b.reviewTeam,
                     routing: Object.fromEntries(
                       ['manager', 'specialist', 'review'].map((k) => [k, b['route-' + k]]),
                     ),
@@ -977,8 +1036,7 @@ function App() {
                 <label>
                   Default model
                   <select name="model" defaultValue={config.model}>
-                    <option>deepseek-flash</option>
-                    <option>deepseek-v4-pro</option>
+                    <ModelOptions data={data} current={config.model} />
                   </select>
                 </label>
                 <details>
@@ -988,12 +1046,21 @@ function App() {
                       {k}
                       <select name={'route-' + k} defaultValue={config.routing?.[k] || 'auto'}>
                         <option>auto</option>
-                        <option>deepseek-flash</option>
-                        <option>deepseek-v4-pro</option>
+                        <ModelOptions data={data} current={config.routing?.[k]} />
                       </select>
                     </label>
                   ))}
                 </details>
+                <label>
+                  <input name="reviewTeam" type="checkbox" defaultChecked={!!config.reviewTeam} />{' '}
+                  {l('Review team models by default', 'ટીમનાં મોડલ હંમેશાં ચકાસો')}
+                </label>
+                <p>
+                  {l(
+                    'Saving permits the selected providers to process new task data and team results. No automatic provider switch.',
+                    'સાચવવાથી પસંદ કરેલા providerને નવા કામની વિગતો અને ટીમના જવાબો વાપરવાની મંજૂરી મળશે.',
+                  )}
+                </p>
                 <label>
                   Proactive mode
                   <select name="mode" defaultValue={config.mode}>

@@ -18,7 +18,7 @@ export function Inspector({ data, l, send, open, library = false }: Props & { li
     }
   }
   const trialNotice = l(
-    'Testing a role uses DeepSeek credits. Review the draft before saving it. Permissions are checked for every task.',
+    'Testing a role uses the selected plan or API balance. Review the draft before saving it. Permissions are checked for every task.',
     'ભૂમિકાના પરીક્ષણનો ખર્ચ થશે. સાચવતાં પહેલાં તપાસો. દરેક કામ માટે પરવાનગી ફરી ચકાસાશે.',
   )
   if (library)

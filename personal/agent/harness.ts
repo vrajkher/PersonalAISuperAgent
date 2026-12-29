@@ -1,3 +1,4 @@
+import { resolveRoute, isGPT } from '../providers/routing.ts'
 import { budget } from './adaptive-store.ts'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -45,6 +46,7 @@ export async function session(
   system: string,
   prompt: string,
   stop: AbortSignal,
+  selected?: string,
 ) {
   const bin = binary(),
     api = process.env.DEEPSEEK_API_KEY
@@ -53,7 +55,8 @@ export async function session(
   const work = join(app.home, 'sessions', task, id)
   mkdirSync(work, { recursive: true, mode: 0o700 })
   const token = randomUUID(),
-    model = routeModel(app, task, id, role)
+    model = selected ?? routeModel(app, task, id, role)
+  if (isGPT(model)) throw Error('Unsupported DeepSeek model')
   const cancel = new AbortController(),
     signal = AbortSignal.any([stop, cancel.signal, AbortSignal.timeout(120000)])
   let used = false,
@@ -79,7 +82,7 @@ export async function session(
       for (let attempt = 0; attempt < 4; attempt++) {
         signal.throwIfAborted()
         const step = app.one('select name from agent_step where id=?', id)
-        const worker = step?.name.match(/^adaptive-(\d+)-/)?.[1]
+        const worker = step?.name.match(/^(?:adaptive|worker)-(\d+)/)?.[1]
         const charge = reserve(
           app,
           task,
@@ -238,16 +241,6 @@ function profile(bin: string) {
 }
 
 export function routeModel(app: Personal, task: string, id: string, role: string) {
-  const cfg = app.config
-  const choice = cfg.routing?.[role as 'manager' | 'specialist' | 'review']
-  if (choice && choice !== 'auto') return choice
-  if (role === 'review' || role === 'code') return 'deepseek-v4-pro'
-  const name = app.one('select name from agent_step where id=?', id)?.name
-  const n = name?.match(/^adaptive-(\d+)-/)?.[1]
-  if (n) {
-    const def = app.one('select definition from role_instance where task=? and n=?', task, +n)?.definition
-    if (def && JSON.parse(def).requestedTools.some((t: string) => ['python.run', 'terminal.run'].includes(t)))
-      return 'deepseek-v4-pro'
-  }
-  return cfg.model
+  const name = app.one('select name from agent_step where id=?', id)?.name ?? ''
+  return resolveRoute(app, task, name, role)
 }

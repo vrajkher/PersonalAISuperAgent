@@ -1,3 +1,13 @@
+import { ChatAccounts, ProviderPause } from './providers/auth.ts'
+import {
+  modelKey,
+  routing,
+  TeamReview,
+  installRouting,
+  getProfile,
+  saveProfile,
+  type profile,
+} from './providers/routing.ts'
 import { now, india } from './clock.ts'
 export { now, india }
 import { activatePlugin, chosen } from './agent/plugins.ts'
@@ -23,14 +33,9 @@ export const settings = z.object({
   daily: z.number().int().min(0).default(200000),
   monthly: z.number().int().min(0).default(2000000),
   instructions: z.string().max(3000).default(''),
-  routing: z
-    .object({
-      manager: z.enum(['auto', 'deepseek-flash', 'deepseek-v4-pro']).default('auto'),
-      specialist: z.enum(['auto', 'deepseek-flash', 'deepseek-v4-pro']).default('auto'),
-      review: z.enum(['auto', 'deepseek-flash', 'deepseek-v4-pro']).default('auto'),
-    })
-    .optional(),
-  model: z.enum(['deepseek-flash', 'deepseek-v4-pro']).default('deepseek-flash'),
+  routing: routing.optional(),
+  reviewTeam: z.boolean().optional(),
+  model: modelKey.default('deepseek-flash'),
 })
 export const task = z.object({
   id: z
@@ -79,6 +84,8 @@ export class Personal {
   suggestions = new Map<string, string>()
   drafts = new Map<string, Row>()
   trials = new Map<string, AbortController>()
+  chatRequests = 0
+  accounts: ChatAccounts
   home: string
   store: Store
   engine: Engine
@@ -86,6 +93,7 @@ export class Personal {
   partial = new Map<string, string>()
   constructor(path: string) {
     this.home = dirname(resolve(path))
+    this.accounts = new ChatAccounts(this.home)
     this.store = new Store(path)
     this.store.db.exec(`
     CREATE TABLE IF NOT EXISTS personal_config(id INTEGER PRIMARY KEY, data TEXT, at TEXT);
@@ -105,6 +113,7 @@ export class Personal {
     operations(this)
     v4.install(this)
     installTeam(this)
+    installRouting(this)
     this.run("update personal_approval set status='cancelled' where action='google' and status='approved'")
     this.engine = new Engine({
       repo: this.store,
@@ -162,7 +171,7 @@ export class Personal {
     this.run('insert into personal_config(data,at) values(?,?)', JSON.stringify(settings.parse(data)), now())
     this.log('settings.saved')
   }
-  submit(input: Input, source: Source = 'web') {
+  submit(input: Input, source: Source = 'web', selected: z.infer<typeof profile> = this.config) {
     if (this.one('select id from personal_task where id=?', input.id)) return input.id
     if (
       input.driveFolder &&
@@ -186,6 +195,7 @@ export class Personal {
         chosen(this, input)
         v4.admit(this, input)
       }
+      saveProfile(this, id, selected)
       const at = now()
       // One execution thread per request. Conversation context is scoped to the source and chat.
       this.engine.receive({
@@ -232,6 +242,8 @@ export class Personal {
         )
         this.run("update personal_task set status='queued',result='',delivery='' where id=?", id)
       } else if (action === 'stop' && ['queued', 'working', 'failed', 'waiting'].includes(row.status)) {
+        this.run('delete from ai_quick where task=?', id)
+        this.run('delete from ai_hold where task=?', id)
         v4.cancel(this, id)
         this.engine.stopTicket(row.ticket)
         transition(this, id, 'stopped')
@@ -250,6 +262,7 @@ export class Personal {
   ) {
     this.store.atomic(() => {
       if (this.one('select status from personal_task where id=?', row.id)?.status !== 'working') return
+      if (status === 'done') this.run('delete from ai_quick where task=?', row.id)
       this.engine.report(row.ticket, {
         state: status === 'done' ? 'ready' : 'failed',
         summary: result.slice(0, 2000),
@@ -309,6 +322,7 @@ export class Personal {
     const adaptive = this.one('select * from adaptive_run where task=?', row.id)
     // Keep the original allowance as the accounting baseline across waits.
     // A lower operator limit changes dispatch deadlines, never the time already spent.
+    const held = this.one("select * from ai_hold where task=? and reason=''", row.id)
     const started = Date.now()
     const deadline = adaptive
       ? started +
@@ -317,14 +331,17 @@ export class Personal {
           v4.budget(this, row.id).minutes * 60000 -
             (JSON.parse(adaptive.policy).limits.minutes * 60000 - adaptive.remaining),
         )
-      : run?.deadline || Date.now() + 1800000
+      : held
+        ? started + held.remaining
+        : run?.deadline || Date.now() + 1800000
     if (adaptive) this.run('update adaptive_run set started=?,resuming=0 where task=?', started, row.id)
     if (run) this.run('update agent_run set deadline=? where task=?', deadline, row.id)
     const timer = setTimeout(() => ctrl.abort(Error('Task timeout')), Math.max(0, deadline - Date.now()))
     try {
       this.store.atomic(() => {
         const t = this.store.tickets.get(row.ticket)!
-        if (!adaptive?.resuming) {
+        if (held) this.run('delete from ai_hold where task=?', row.id)
+        if (!adaptive?.resuming && !held) {
           this.engine.assignmentStarted(t.id, t.assignments.at(-1)!.id)
           this.engine.inputsDelivered(t.id, t.assignments.at(-1)!.id, t.undelivered)
           this.engine.inputsRead(
@@ -344,6 +361,22 @@ export class Personal {
       ctrl.signal.throwIfAborted()
       this.finish(row, 'done', result, pdf, spreadsheet)
     } catch (e) {
+      if ((e instanceof ProviderPause || e instanceof TeamReview) && !ctrl.signal.aborted) {
+        const reason = e instanceof TeamReview ? 'Choose models in Task Planner' : e.message
+        this.store.atomic(() => {
+          v4.suspend(this, row.id, adaptive ? started + adaptive.remaining : deadline)
+          this.run(
+            'insert or replace into ai_hold values(?,?,?)',
+            row.id,
+            reason,
+            Math.max(0, deadline - Date.now()),
+          )
+          this.run('update personal_task set result=? where id=?', reason, row.id)
+          notify(this, 'question', row.id)
+          this.log('routing.wait', row.id)
+        })
+        return
+      }
       if (adaptive) {
         if (e instanceof v4.Waiting && !ctrl.signal.aborted) {
           v4.suspend(this, row.id, started + adaptive.remaining)
@@ -439,10 +472,10 @@ export class Personal {
             throw Error('Invalid interval')
           const input = task.parse({ ...spec, id: undefined })
           if (!spec.proactive || this.config.mode === 'auto') {
-            this.submit(input, 'schedule')
+            this.submit(input, 'schedule', getProfile(this, row.id))
             this.log('schedule.run ' + row.due, row.id)
           } else if (this.config.mode === 'observe') {
-            this.approval('suggest', input)
+            this.approval('suggest', input, getProfile(this, row.id))
             this.log('schedule.wouldAccept', id)
           } else this.log('schedule.ignored', id)
           if (row.due < clock) this.log('schedule.late ' + row.due, row.id)
@@ -473,12 +506,13 @@ export class Personal {
     })
     return id
   }
-  approval(action: string, payload: unknown) {
+  approval(action: string, payload: unknown, selected: z.infer<typeof profile> = this.config) {
     return this.store.atomic(() => {
       const id = randomUUID(),
         data = JSON.stringify(payload)
       this.run("insert into personal_approval values(?,?,?,'pending',?)", id, action, data, now())
       this.run('insert into agent_decision values(?,?,?)', id, signature(action, data), Date.now() + 900000)
+      if (action === 'schedule' || action === 'suggest') saveProfile(this, id, selected)
       notify(this, 'approval', id)
       this.log('approval.requested', id)
       return id
@@ -515,7 +549,7 @@ export class Personal {
             this.run('delete from skill_version where id=?', p.id)
             this.run('delete from skill_metric where id=?', p.id)
           }
-        } else if (row.action === 'suggest') this.submit(task.parse(p))
+        } else if (row.action === 'suggest') this.submit(task.parse(p), 'web', getProfile(this, id))
         else if (row.action === 'skill' || row.action === 'memory') {
           validateNote(p.title + ' ' + p.body)
           const target = p.id || id

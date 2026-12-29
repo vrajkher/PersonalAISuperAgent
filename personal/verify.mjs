@@ -50,9 +50,18 @@ async function verify() {
     if (!mode) return
     const adaptive = mode === '--adaptive'
     const coding = mode === '--coding'
-    if (!info.deepseek || !info.harness || (coding && !info.sandbox))
+    const config = await call('config')
+    const accounts = await call('chatAccounts')
+    const ready = (model) => {
+      if (!model.startsWith('chatgpt:')) return info.deepseek && info.harness
+      const [, id, slug] = model.split(':')
+      return accounts.some((a) => a.connected && a.id === id && a.models.some((m) => m.slug === slug))
+    }
+    const choices = [config.model, ...Object.values(config.routing ?? {}).filter((m) => m !== 'auto')]
+    if (!choices.every(ready) || (coding && !info.sandbox))
       throw Error('Required integration missing. No task sent.')
-    if ((await call('config')).paused) throw Error('Processing paused. No task sent.')
+    if (config.reviewTeam) throw Error('Team review enabled. Use Chat and Task Planner for this test.')
+    if (config.paused) throw Error('Processing paused. No task sent.')
     const { id } = await call('chat', {
       mode: 'super',
       private: true,

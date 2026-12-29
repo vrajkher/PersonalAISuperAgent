@@ -1,3 +1,4 @@
+import { prepareTeam } from '../providers/routing.ts'
 import { describe, chosen, pluginCall } from './plugins.ts'
 import { held, compact, post, message } from './team.ts'
 import { randomUUID } from 'node:crypto'
@@ -507,6 +508,7 @@ export async function adaptive(app: Personal, q: Input, signal: AbortSignal) {
         throw Error('Memory changed. Start a new task.')
     }
     if (held(app, q.id, 0)) throw new Waiting()
+    prepareTeam(app, q.id)
     const rows = app.all('select * from role_instance where task=? order by n', q.id)
     const cap = budget(app, q.id)
     if (rows.length > cap.assignments) throw Error('Assignment limit reached')

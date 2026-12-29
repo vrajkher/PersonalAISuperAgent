@@ -1,17 +1,17 @@
-# RAJ Personal AI Super Agent V5
+# RAJ Personal AI Super Agent V6
 
-A private, single-owner assistant built on the DeepSeek Super-agent ticket engine. Personal mode works without Git, a repository or bot credentials. Quick chat uses DeepSeek directly. Agent and Super Agent run independent DeepSeek Harness (DSH) sessions. The original DeepSeek Harness plugin is available separately for repository work.
+A private, single-owner assistant built on the DeepSeek Super-agent ticket engine. Personal mode works without Git, a repository or bot credentials. Use eligible ChatGPT plan models, DeepSeek, or a mix per assignment. DeepSeek agent steps use the restricted DeepSeek Harness (DSH). The original DeepSeek Harness plugin is available separately for repository work.
 
-**[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [V5 setup, team and rollback](docs/v5.md) · [V4 Adaptive](docs/v4.md) · [V3 setup, Google and backups](docs/v3.md) · [Workers and tools](docs/v2.md) · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)
+**[V6 · Connect ChatGPT, choose sub-agent models and set up a VPS](docs/v6.md)** · **[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [V5 setup, team and rollback](docs/v5.md) · [V4 Adaptive](docs/v4.md) · [V3 setup, Google and backups](docs/v3.md) · [Workers and tools](docs/v2.md) · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)
 
 ## How it works
 
 1. **Ask** in Web Chat or your authorized private Telegram chat. You can also approve a recurring task in Schedules. No GitHub login or GitHub bot is required.
 2. **Prepare** a request. RAJ queues a ticket and includes saved preferences, recent turns from the same chat, a selected skill and text from the file you attach. Uploading alone stores and indexes the file locally.
-3. **Generate** an answer. Quick chat uses one DeepSeek model call. **Agent** plans one assignment and checks the result. **Super Agent** splits the work across up to twelve assignments with four workers at a time, then reviews and repairs their combined answer. **Team** runs a plan, a specialist draft and a review in sequence. These three calls generally cost more. **Web search** also sends your query to Brave when enabled.
+3. **Generate** an answer. Quick chat uses one model call. **Agent** plans one assignment and checks the result. **Super Agent** splits the work across up to twelve assignments with four workers at a time, then reviews and repairs their combined answer. **Team** runs a plan, a specialist draft and a review in sequence. These three calls generally cost more. **Web search** also sends your query to Brave when enabled.
 4. **Review** the result in Chat or Tasks. Select **PDF** before sending to get a downloadable report. Check **Usage** for token counts. Scheduled results appear in Tasks.
 
-DeepSeek receives the request context. Use the sample file below before trying private data. A new chat starts a new conversation, while preferences saved in Memory still apply.
+Selected providers receive the request context and may see other workers’ results. Use the sample file below before trying private data. A new chat starts a new conversation, while preferences saved in Memory still apply.
 
 ## V5 team and document tools
 
@@ -35,7 +35,7 @@ cp -n .env.example .env
 chmod 600 .env
 ```
 
-Open `.env` in a private editor. Set `RAJ_PASSWORD` to a unique password of at least 16 characters. Set `DEEPSEEK_API_KEY` to a key from the [DeepSeek platform](https://platform.deepseek.com/api_keys) with available credit. You can leave the key blank to explore the dashboard. Never commit this file or paste the key into chat.
+Open `.env` in a private editor. Set `RAJ_PASSWORD` to a unique password of at least 16 characters. For ChatGPT, leave `DEEPSEEK_API_KEY` blank and follow [Connect your plan](docs/v6.md#connect-your-plan) after startup. For DeepSeek, set it to a key from the [DeepSeek platform](https://platform.deepseek.com/api_keys) with available credit. You can leave the key blank to explore the dashboard. Never commit this file or paste the key into chat.
 
 ```sh
 docker compose up -d --build
@@ -49,8 +49,8 @@ For a VPS, run `ssh -N -L 3090:127.0.0.1:3090 user@server` on your computer, rep
 
 ## Try your first task
 
-- **Without an API key** open **Library**, upload [expenses.csv](examples/expenses.csv), return to Library and search for `Printing`. The matching file should appear.
-- **With a key** choose **Attach** next to the file, select **PDF** and send “Add the two expenses. Show the calculation in Gujarati.” Check the total is **₹200.00** and download the PDF. If the task fails, check Settings, the provider account balance and Usage before clicking **Retry** in Tasks.
+- **Before connecting a model** open **Library**, upload [expenses.csv](examples/expenses.csv), return to Library and search for `Printing`. The matching file should appear.
+- **With a connected model** choose **Attach** next to the file, select **PDF** and send “Add the two expenses. Show the calculation in Gujarati.” Check the total is **₹200.00** and download the PDF. If the task fails, check Settings, the provider account balance and Usage before clicking **Retry** in Tasks.
 - **Schedule a reminder** in Schedules. Enter the prompt, India time and repeat interval, choose **Review schedule**, then **Approve** in Approvals. The server must be running. Leave proactive mode unchecked for a regular scheduled run.
 
 ## Manage the Docker installation
@@ -71,7 +71,7 @@ Use Linux, Node 24, pnpm 11, Python 3.12, GnuPG, Chromium, Pango, Noto Gujarati 
 ```sh
 umask 077
 cp -n .env.example .env
-# Edit .env privately. Choose RAJ_PASSWORD (at least 16 characters) and DEEPSEEK_API_KEY.
+# Edit .env privately. Choose RAJ_PASSWORD (at least 16 characters) and optionally DEEPSEEK_API_KEY.
 python3 -m venv .venv
 .venv/bin/pip install -r services/documents/requirements.txt -r services/browser/requirements.txt
 scripts/install-harness
@@ -80,7 +80,7 @@ pnpm build:personal
 node --env-file=.env dist/server.mjs
 ```
 
-Open http://127.0.0.1:3090 on the server. Without a provider key, local library, settings, scheduling and memory work. Chat and scheduled inference require a funded DeepSeek account. Keep secrets out of chat and version control.
+Open http://127.0.0.1:3090 on the server. Before connecting a provider, local library, settings, scheduling and memory work. Chat and scheduled inference require a funded DeepSeek account. Keep secrets out of chat and version control.
 
 ## Modes
 

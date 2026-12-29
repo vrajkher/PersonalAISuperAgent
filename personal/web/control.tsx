@@ -1,3 +1,4 @@
+import { modelLabel } from './providers.tsx'
 import React, { useState } from 'react'
 type Row = Record<string, any>
 type Props = {
@@ -237,6 +238,13 @@ export function Control({ page, data, open, l, send }: Props) {
                       </strong>
                       <small className={'badge ' + p.status}>{p.status}</small>
                     </div>
+                    {data.teamModels
+                      .filter((r: Row) => r.task === p.task && r.n === p.n)
+                      .map((r: Row) => (
+                        <p key={r.n}>
+                          {modelLabel(data, r.model)} · {r.source} · {r.parent} · {r.tokens ?? 0} tokens
+                        </p>
+                      ))}
                     {p.job}
                     {data.tools
                       .filter(

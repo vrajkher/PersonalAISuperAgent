@@ -2,6 +2,8 @@
 
 Use one server process per owner. Private state including documents, full conversations, token usage, settings, approvals, skills and schedules lives under `RAJ_HOME` (default ~/.raj-personal). Use an encrypted disk, mode 0700 and a dedicated OS user. No existing DSH profile is read or migrated. The server enforces owner login with a 12-hour HttpOnly cookie. Each restart invalidates sessions.
 
+See the [V6 provider guide](v6.md) for ChatGPT sign-in, team routing and private server access.
+
 ## Deployment
 
 Copy .env.example to .env with mode 0600, fill secrets and run `docker compose up -d --build`. The Docker image includes Python and OCR. Its private database lives at `/data/raj/personal.sqlite` inside the mounted volume. Check `docker compose ps` and /healthz. The only host binding is loopback. For a private VPS use SSH port forwarding or an authenticated HTTPS proxy. For Caddy set COOKIE_SECURE=1 and serve this site on a dedicated hostname with a valid DNS record.
@@ -51,6 +53,6 @@ The archive covers SQLite. Secure the separate sessions directory and local cred
 
 ## Local verification
 
-After building, run `python3 personal/smoke.py` with Python Playwright and Chromium installed. It starts an isolated server, verifies authentication, exercises memory, schedule review and document upload, then checks desktop and mobile layout. It uses no live API.
+After building, run `python3 personal/smoke.py` and `python3 personal/oauth-smoke.py` with Python Playwright and Chromium installed. It starts an isolated server, verifies authentication, exercises memory, schedule review and document upload, then checks desktop and mobile layout. It uses no live API.
 
 On Schedules an owner with a configured model can request a natural-language schedule draft. Check the parsed task, time and frequency before approving. Complex recurrences require manual configuration. Approval activates only the task shown, with no search, attachment or team mode inferred from model output. Create a manual schedule for these options.

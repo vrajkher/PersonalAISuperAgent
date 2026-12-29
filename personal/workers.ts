@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { isGPT, resolveRoute, getProfile } from './providers/routing.ts'
+import { responses } from './providers/responses.ts'
 import { adaptive } from './agent/adaptive.ts'
 import { readGoogle } from './google.ts'
 import { Run, preferences } from './agent/controller.ts'
@@ -69,11 +72,11 @@ export async function infer(
   content: string,
   signal: AbortSignal,
   stream = false,
+  stage?: 'manager' | 'specialist' | 'review',
 ) {
   const api = process.env.DEEPSEEK_API_KEY
-  if (!api) throw Error('Set DEEPSEEK_API_KEY on the server, then retry.')
   const cfg = app.config
-  const model = role === 'Review' || role === 'Coding' ? 'deepseek-v4-pro' : cfg.model
+  const model = resolveRoute(app, id, '', stage ?? role)
   const system = [
     'You are RAJ, a private assistant. Default to simple Gujarati. Follow the requested language. Today is ' +
       india().slice(0, 10),
@@ -81,6 +84,8 @@ export async function infer(
     roles[role],
     cfg.instructions,
   ].join('\n')
+  if (isGPT(model)) return responses(app, id, role, model, system, content, signal, stream)
+  if (!api) throw Error('Set DEEPSEEK_API_KEY on the server, then retry.')
   const messages = [
     { role: 'system', content: system },
     { role: 'user', content },
@@ -242,8 +247,29 @@ export async function execute(app: Personal, q: Input, source: string, signal: A
     if (report.remember) app.suggestions.set(q.id, report.remember)
     return report.answer
   }
-  const call = (role: Role, extra = '', stream = false) =>
-    infer(app, q.id, role, context + extra, signal, stream)
+  const cfg = getProfile(app, q.id)
+  const call = async (role: Role, extra = '', stream = false) => {
+    const stage = role === 'Manager' ? 'manager' : role === 'Review' ? 'review' : 'specialist'
+    const route = q.team && !cfg.legacy ? stage : undefined
+    const input = context + extra
+    const ask = () => infer(app, q.id, role, input, signal, stream, route)
+    if (!q.team || q.private || stream) return ask()
+    const model = resolveRoute(app, q.id, '', route ?? role)
+    const key = createHash('sha256')
+      .update(JSON.stringify([model, role, app.config.instructions, input]))
+      .digest('hex')
+    const prior = app.one(
+      'select result from ai_quick where task=? and stage=? and signature=?',
+      q.id,
+      stage,
+      key,
+    )
+    if (prior) return String(prior.result)
+    const answer = await ask()
+    signal.throwIfAborted()
+    app.run('insert or replace into ai_quick values(?,?,?,?)', q.id, stage, key, answer)
+    return answer
+  }
   const role = specialist(q)
   if (!q.team) return call(role, '', true)
   const plan = await call('Manager', '\nGive the specialist a short work plan only.')

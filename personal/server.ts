@@ -1,3 +1,5 @@
+import { checkRoute, modelKey, release, resolveRoute } from './providers/routing.ts'
+import { responses } from './providers/responses.ts'
 import { preview } from './agent/office.ts'
 import { harnessVersion } from './agent/harness.ts'
 import { controlTeam, searchHistory } from './agent/team.ts'
@@ -67,6 +69,20 @@ function state() {
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
+    chatAccounts: app.accounts.list(),
+    taskProfiles: app.all(
+      "select task,data from ai_profile where task in (select id from personal_schedule union select id from personal_approval where status='pending')",
+    ),
+    holdsAI: app
+      .all("select * from ai_hold where reason!=''")
+      .map((h) => ({
+        ...h,
+        manager: resolveRoute(app, h.task, '', 'manager'),
+        review: resolveRoute(app, h.task, '', 'review'),
+      })),
+    teamModels: app.all(
+      `select a.*,p.role,p.job,(select sum(charged) from personal_usage u where u.task=a.task and u.role='specialist:'||a.n) tokens from ai_assignment a left join agent_plan p on a.task=p.task and a.n=p.n where a.task in (select id from personal_task order by rowid desc limit 100) or a.task in (select task from ai_hold) order by a.n`,
+    ),
     adaptiveEnabled: adaptiveEnabled(),
     connectors: endpoints().map(({ name, kind, url }) => ({ name, kind, url })),
     plugins: grants(app).map(({ version, ...g }) => g),
@@ -105,7 +121,7 @@ function state() {
     leases: app.all('select * from agent_lease'),
     runs: app.all('select * from agent_run order by rowid desc limit 100'),
     workers: app.all(
-      'select id,task,name,role,parent,status,started,ended,error from agent_step order by rowid desc limit 300',
+      'select s.id,task,name,role,parent,status,started,ended,error,m.model from agent_step s left join ai_step m on m.id=s.id order by s.rowid desc limit 300',
     ),
     artifacts: app.all('select * from agent_artifact order by rowid desc limit 300'),
     skills: app.all(
@@ -148,6 +164,29 @@ const schedule = task.extend({
 let conversions = 0
 async function action(route: string, b: any) {
   switch (route) {
+    case 'ai/resume':
+      release(app, b)
+      break
+    case 'ai/catalog':
+      await app.accounts.catalog(uuid.parse(b.id))
+      break
+    case 'ai/disconnect':
+      return { revoked: await app.accounts.disconnect(uuid.parse(b.id)) }
+    case 'ai/test': {
+      const model = modelKey.parse(b.model)
+      if (!model.startsWith('chatgpt:')) throw Error('Unsupported test')
+      checkRoute(app, model)
+      await responses(
+        app,
+        randomUUID(),
+        'Connection test',
+        model,
+        'Answer briefly.',
+        'Reply with OK.',
+        AbortSignal.timeout(30000),
+      )
+      break
+    }
     case 'integrations/google/disconnect':
       disconnect(app)
       break
@@ -195,7 +234,12 @@ async function action(route: string, b: any) {
       break
     case 'chat':
       if (b.terminal && !sandbox) throw Error('Unsupported sandbox host')
-      return { id: app.submit(task.parse(b)) }
+      return {
+        id: app.submit(task.parse(b), 'web', {
+          ...app.config,
+          reviewTeam: b.reviewTeam ?? app.config.reviewTeam,
+        }),
+      }
     case 'tasks':
       if (b.action === 'emergency') {
         app.configure({ ...app.config, paused: true })
@@ -320,7 +364,11 @@ async function action(route: string, b: any) {
         throw Error('Select Agent and specify a URL')
       if (b.action === 'toggle')
         app.run('update personal_schedule set enabled=1-enabled where id=?', uuid.parse(b.id))
-      else app.approval('schedule', schedule.parse(b))
+      else
+        app.approval('schedule', schedule.parse(b), {
+          ...app.config,
+          reviewTeam: b.reviewTeam ?? app.config.reviewTeam,
+        })
       break
     case 'approvals':
       app.approve(uuid.parse(b.id), z.boolean().parse(b.accept))
@@ -407,6 +455,26 @@ const server = createServer(async (req, res) => {
     if (path === '/healthz') return json({ up: true })
     const route = path.startsWith('/api/personal/') ? path.slice(14) : ''
     const session = req.headers.cookie?.match(/(?:^|; *)raj=([0-9a-f]+)/)?.[1] ?? ''
+    if (req.method === 'GET' && path.startsWith('/auth/callback?')) {
+      const proof = req.headers.cookie?.match(/(?:^|; *)raj_link=([a-zA-Z0-9_-]+)/)?.[1] ?? ''
+      let state = 'failed'
+      try {
+        await app.accounts.complete(
+          new URL(path, 'http://127.0.0.1').searchParams,
+          proof,
+          (s) => (sessions.get(s) ?? 0) > Date.now(),
+        )
+        state = 'connected'
+      } catch {
+        /* Never forward callback parameters, credentials or provider errors. */
+      }
+      res.writeHead(303, {
+        Location: '/#chatgpt-' + state,
+        'Referrer-Policy': 'no-referrer',
+        'Set-Cookie': 'raj_link=; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=0',
+      })
+      return res.end()
+    }
     if (route !== 'login' && (sessions.get(session) ?? 0) <= Date.now())
       return json({ error: 'Sign in' }, 401)
     if (req.method === 'GET' && route.startsWith('integrations/google/callback?')) {
@@ -514,8 +582,24 @@ const server = createServer(async (req, res) => {
       return json({ ok: true })
     }
     if (route === 'logout') {
+      app.accounts.cancel(session)
       sessions.delete(session)
       return json({ ok: true })
+    }
+    if (route === 'ai/connect') {
+      const host = req.headers.host ?? ''
+      if (!/^127[.]0[.]0[.]1:[0-9]{1,5}$/.test(host) || req.headers.origin !== 'http://' + host)
+        throw Error('ChatGPT sign-in requires http://127.0.0.1:3090 or a local SSH tunnel.')
+      const { proof, url } = app.accounts.start(
+        session,
+        Number(host.split(':')[1]),
+        uuid.optional().parse(body.id),
+      )
+      res.setHeader(
+        'Set-Cookie',
+        'raj_link=' + proof + '; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=600',
+      )
+      return json({ url })
     }
     if (route === 'integrations/google/connect') return json(connect(session))
     const reply = /^tasks\/([a-f0-9-]+)\/answer$/.exec(route)
@@ -534,7 +618,7 @@ const server = createServer(async (req, res) => {
       {
         error:
           e instanceof Error &&
-          /^(Google |Set DEEPSEEK_API_KEY|Harness unavailable|Skill trial|Token budget|Sensitive information|Select Agent|Unsupported|No readable|File too|Document processor|Already handled|Invalid transition)/.test(
+          /^(ChatGPT |Google |Set DEEPSEEK_API_KEY|Harness unavailable|Skill trial|Token budget|Sensitive information|Select Agent|Unsupported|No readable|File too|Document processor|Already handled|Invalid transition)/.test(
             e.message,
           )
             ? e.message

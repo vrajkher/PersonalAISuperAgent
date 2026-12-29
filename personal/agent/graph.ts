@@ -1,3 +1,4 @@
+import { prepareTeam } from '../providers/routing.ts'
 import { z } from 'zod'
 import type { Personal } from '../runtime.ts'
 
@@ -21,14 +22,7 @@ export const assignment = z.object({
 })
 export type Assignment = z.infer<typeof assignment>
 
-// Numbering is stable across revisions. Backward edges make cycles impossible.
-export async function dispatch(
-  app: Personal,
-  task: string,
-  batch: Assignment[],
-  previous: string[],
-  run: (name: string, job: Assignment, dependencies: string[]) => Promise<string>,
-) {
+export function stageAssignments(app: Personal, task: string, batch: Assignment[], previous: string[]) {
   const base = previous.length
   if (base + batch.length > 12) throw Error('Assignment limit reached')
   const jobs = batch.map((job, i) => {
@@ -49,12 +43,24 @@ export async function dispatch(
         'waiting',
       )
   })
+  prepareTeam(app, task)
+  return jobs
+}
+// Numbering is stable across revisions. Backward edges make cycles impossible.
+export async function dispatch(
+  app: Personal,
+  task: string,
+  batch: Assignment[],
+  previous: string[],
+  run: (name: string, job: Assignment, dependencies: string[]) => Promise<string>,
+) {
+  const jobs = stageAssignments(app, task, batch, previous)
   const pending = new Map(jobs.map((j) => [j.n, j]))
   const results = previous.slice()
   while (pending.size) {
     const ready = [...pending.values()].filter((j) => j.deps.every((n) => results[n - 1] !== undefined))
     if (!ready.length) throw Error('Unresolved worker dependencies')
-    await Promise.all(
+    const settled = await Promise.allSettled(
       ready.map(async (j) => {
         const status = (state: string) =>
           app.run('update agent_plan set status=? where task=? and n=?', state, task, j.n)
@@ -74,6 +80,8 @@ export async function dispatch(
         }
       }),
     )
+    const failed = settled.find((x) => x.status === 'rejected')
+    if (failed) throw failed.reason
   }
   return results
 }
