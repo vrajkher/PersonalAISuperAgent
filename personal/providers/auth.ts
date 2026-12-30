@@ -165,7 +165,7 @@ export class ChatAccounts {
       code_challenge_method: 'S256',
       code_challenge: createHash('sha256').update(p.verifier).digest('base64url'),
     })
-    if (!account) params.set('agent_name_hint', 'RAJ Personal AI Super Agent')
+    if (!account) params.set('agent_name_hint', '1raj super agents for CA, CMA, CS')
     this.revision++
     return { url: issuer + '/api/accounts/authorize?' + params, proof: p.proof }
   }

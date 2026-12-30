@@ -141,7 +141,7 @@ function App() {
   const logo = (
     <div className="logo">
       <img src="/icon.svg" alt="" />
-      RAJ <small>Personal AI</small>
+      <span>1raj <small>super agents for CA, CMA, CS</small></span>
     </div>
   )
   const notice = error && (
@@ -582,7 +582,7 @@ function App() {
                 </small>
                 <textarea
                   aria-label="Message"
-                  placeholder={l('Ask RAJ anything…', 'RAJ ને પૂછો…')}
+                  placeholder={l('Ask 1raj anything…', '1raj ને પૂછો…')}
                   value={prompt}
                   maxLength={12000}
                   required
@@ -820,7 +820,7 @@ function App() {
                   send('schedules', { ...flags(b), proactive: !!b.proactive }, () => open(6)),
                 )}
               >
-                <textarea name="prompt" required placeholder="What should RAJ do?" />
+                <textarea name="prompt" required placeholder="What should 1raj do?" />
                 {options}
                 <label>
                   India time

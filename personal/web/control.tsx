@@ -199,8 +199,8 @@ export function Control({ page, data, open, l, send }: Props) {
           <summary>{l('Recover on the server', 'સર્વર પર ડેટા પાછો મેળવો')}</summary>
           <p>
             {l(
-              'Stop RAJ. Restore to a new directory with the same key, then inspect schedules before resuming.',
-              'RAJ બંધ કરો. એ જ key વડે નવા ફોલ્ડરમાં રિસ્ટોર કરો. શેડ્યૂલ તપાસ્યા પછી ફરી ચાલુ કરો.',
+              'Stop 1raj. Restore to a new directory with the same key, then inspect schedules before resuming.',
+              '1raj બંધ કરો. એ જ key વડે નવા ફોલ્ડરમાં રિસ્ટોર કરો. શેડ્યૂલ તપાસ્યા પછી ફરી ચાલુ કરો.',
             )}
           </p>
           <pre>python3 personal/backup.py restore ~/recovery/personal.sqlite ARCHIVE.gpg</pre>

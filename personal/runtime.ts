@@ -85,6 +85,7 @@ export class Personal {
   drafts = new Map<string, Row>()
   trials = new Map<string, AbortController>()
   chatRequests = 0
+  readonly adaptiveChatLeases = new Set<string>()
   accounts: ChatAccounts
   home: string
   store: Store
@@ -433,6 +434,9 @@ export class Personal {
       timestamp,
       timestamp - 60000,
     )) {
+      // The pump writes heartbeats itself. A suspended host can delay an entire tick.
+      // A live ChatGPT call still has its own timeout and the task deadline.
+      if (this.adaptiveChatLeases.has(lease.id) && lease.deadline > timestamp) continue
       const ctrl = this.active.get(lease.task)
       if (ctrl && !ctrl.signal.aborted) {
         ctrl.abort(Error('Worker lease expired'))

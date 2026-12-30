@@ -57,6 +57,7 @@ export async function responses(
   content: string,
   stop: AbortSignal,
   stream = false,
+  timeoutMs = 120000,
 ) {
   const [, account, model] = key.split(':')
   if (!account || !model) throw Error('ChatGPT model missing')
@@ -65,7 +66,7 @@ export async function responses(
   app.chatRequests++
   try {
     const { access, signal: session } = await app.accounts.access(account, model)
-    const signal = AbortSignal.any([stop, session, AbortSignal.timeout(120000)])
+    const signal = AbortSignal.any([stop, session, AbortSignal.timeout(timeoutMs)])
     const body = JSON.stringify({
       model,
       instructions,

@@ -68,7 +68,7 @@ export async function telegram(app: Personal, token: string, owner: string) {
         try {
           await call('sendMessage', {
             chat_id: owner,
-            text: 'RAJ · ' + notices[kind] + '. Open your private dashboard.',
+            text: '1raj · ' + notices[kind] + '. Open your private dashboard.',
           })
           app.run("update notification set status='sent' where id=?", note.id)
         } catch {

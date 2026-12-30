@@ -49,7 +49,7 @@ const submit = (extra = {}) =>
 it('creates dynamic parallel roles and a dependent comparison with a verified workbook', async () => {
   const a = app.file('a.pdf', Buffer.from('a'), 'Page 1 પ્રથમ')
   const b = app.file('b.pdf', Buffer.from('b'), 'Page 2 બીજું')
-  submit({ file: a, scope: { files: [b] }, spreadsheet: true })
+  submit({ prompt: 'Verify both totals for Q3', file: a, scope: { files: [b] }, spreadsheet: true })
   const jobs = [job, { ...job, name: 'Second order' }, { ...job, name: 'Comparison', needs: [1, 2] }]
   const spy = vi
     .spyOn(harness, 'session')
@@ -57,12 +57,20 @@ it('creates dynamic parallel roles and a dependent comparison with a verified wo
       const name = app.one('select name from agent_step where id=?', id)!.name
       if (kind === 'manager') return JSON.stringify({ criteria: 'check', jobs })
       const ids = app.all('select file from agent_artifact').map((f) => f.file)
-      if (kind === 'review') return JSON.stringify({ ...review, artifacts: ids })
+      if (kind === 'review') {
+        expect(content).toContain('"needs":[1,2]')
+        expect(content).toContain('"name":"adaptive-3-2","status":"done","started":')
+        expect(content).toContain('"ended":')
+        return JSON.stringify({ ...review, artifacts: ids })
+      }
       const [, n, turn] = name.split('-')
       if (turn === '1') {
         if (n === '3') {
           expect(content).toContain('first verified')
           expect(content).toContain('second verified')
+          expect(content).toContain('Verify both totals for Q3')
+          expect(content).toContain('Page 1 પ્રથમ')
+          expect(content).toContain('Page 2 બીજું')
           return JSON.stringify(use('xlsx.create', { body: '|Order|Page|\n|---|---|\n|પ્રથમ|1|\n|બીજું|2|' }))
         }
         return JSON.stringify(use('document.read', { source: 'source-' + n, page: +n }))
@@ -72,6 +80,11 @@ it('creates dynamic parallel roles and a dependent comparison with a verified wo
       return JSON.stringify({
         ...finish,
         answer: n === '1' ? 'first verified' : 'second verified',
+        receipts: app.all(
+          "select o.id from tool_operation o join role_instance r on o.worker=r.id where r.n=? or ?=3",
+          Number(n),
+          Number(n),
+        ).map((o) => o.id),
         artifacts: ids,
       })
     })
@@ -82,6 +95,27 @@ it('creates dynamic parallel roles and a dependent comparison with a verified wo
   expect((await convert('xlsx', Buffer.from(data))).toString()).toContain('બીજું')
   expect(app.all('select * from tool_operation where status=?', 'succeeded')).toHaveLength(3)
 }, 20000)
+it('returns field limits to the planner when an assignment is oversized', async () => {
+  submit({ private: true })
+  const oversized = { ...job, instructions: 'x'.repeat(1501), successCriteria: Array(9).fill('verify') }
+  const calls = turns({ ...plan, jobs: [oversized] }, plan, finish, review)
+  await execute()
+  expect(row().result).toBe('done')
+  expect(calls.mock.calls[1]![5]).toContain('"field":"jobs.0.instructions","code":"too_big","maximum":"1500"')
+  expect(calls.mock.calls[1]![5]).toContain('"field":"jobs.0.successCriteria","code":"too_big","maximum":"8"')
+})
+it('rejects a successful receipt omitted from a dependency answer', async () => {
+  submit()
+  const jobs = [job, { ...job, name: 'Review', needs: [1] }]
+  turns(
+    { ...plan, jobs },
+    { action: 'update_board', body: 'private to this receipt' },
+    finish,
+    () => ({ ...finish, receipts: [app.one('select id from tool_operation')!.id] }),
+  )
+  await execute()
+  expect(row().result).toMatch(/Unverified worker evidence/)
+})
 it('waits without slots, persists a question across restart and consumes the answer once', async () => {
   app.configure({ concurrency: 1 })
   const id = submit()

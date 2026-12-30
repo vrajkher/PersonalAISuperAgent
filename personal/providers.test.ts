@@ -259,6 +259,29 @@ it('reviews parallel workers independently, supports inherited nested routes and
   expect(api).toHaveBeenCalledTimes(3)
   expect(app.one('select parent from ai_assignment where n=3')?.parent).toBe('worker-2')
 })
+it('keeps a queued Adaptive ChatGPT step alive across a delayed pump but enforces its deadline', async () => {
+  fixture()
+  app.chatRequests = 2
+  const id = app.submit(task.parse({ prompt: 'check', private: true, mode: 'super', adaptive: true }))
+  const pending = run()
+  try {
+    await vi.waitFor(() => expect(app.workerCount).toBe(1))
+    const lease = app.one('select * from agent_lease where task=?', id)!
+    expect(lease.deadline).toBe(app.one('select deadline from agent_run where task=?', id)!.deadline)
+    app.run('update agent_lease set heartbeat=?', Date.now() - 90000)
+    app.pump()
+    expect(app.active.get(id)?.signal.aborted).toBe(false)
+    app.run('update agent_lease set deadline=?', Date.now() - 1)
+    app.pump()
+    expect(app.active.get(id)?.signal.aborted).toBe(true)
+  } finally {
+    app.active.get(id)?.abort()
+    app.chatRequests = 0
+    await pending
+  }
+  expect(app.adaptiveChatLeases.size).toBe(0)
+  expect(app.workerCount).toBe(0)
+})
 it('reviews newly created adaptive workers before execution', async () => {
   fixture()
   app.configure({ model: gpt, reviewTeam: true })

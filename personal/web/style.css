@@ -76,6 +76,8 @@ label {
   flex-wrap: wrap;
 }
 .logo {
+  flex-wrap: nowrap;
+  line-height: 1.25;
   font-size: 21px;
   font-weight: 750;
   letter-spacing: 0.03em;
@@ -85,6 +87,9 @@ label {
   width: 36px;
 }
 .logo small {
+  display: block;
+  margin-top: 3px;
+  text-wrap: balance;
   font-weight: 400;
   letter-spacing: 0;
 }
