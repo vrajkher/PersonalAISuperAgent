@@ -2,6 +2,8 @@
 
 RAJ એક વ્યક્તિ માટેનો AI સહાયક છે. તમે ગુજરાતીમાં કે અંગ્રેજીમાં કામ આપી શકો છો. Personal mode માટે GitHub account કે GitHub botની જરૂર નથી.
 
+[V7 · Google Workspace MCP જોડો અને વાપરો](v7.md)
+
 ## V6માં ChatGPT જોડવું
 
 1. RAJ શરૂ કર્યા પછી તમારા કમ્પ્યુટર પર [RAJ ખોલો](http://127.0.0.1:3090). પોતાના VPS માટે સ્થાનિક ટર્મિનલમાં પહેલા `scripts/raj-tunnel user@your-vps` ચલાવો. તમારી SSH વિગતો વાપરો.

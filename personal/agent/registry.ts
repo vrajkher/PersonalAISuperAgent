@@ -1,3 +1,5 @@
+import * as workspace from '../workspace/gateway.ts'
+import { call } from '../workspace/services.ts'
 import { formats, report, attachment, type Format } from './office.ts'
 import { z } from 'zod'
 import { existsSync } from 'node:fs'
@@ -309,4 +311,15 @@ register(
     return browse(app, { ...q, url: a.url, linked: false }, signal, false, false, true)
   },
   () => true,
+)
+
+register(
+  'workspace.call',
+  'Call a listed Google Workspace tool {tool:exactQualifiedName,args:object}. Identity is set by the controller. Writes require owner approval.',
+  'remote',
+  call,
+  ({ app, q, worker }) => workspace.selected(app, q, worker).length > 0,
+  ({ app, q, worker, signal }, args, id) => workspace.invoke(app, q, worker, id, args, signal),
+  ({ app, q, worker }, args) =>
+    workspace.selected(app, q, worker).find((t) => t.tool === args.tool)?.mode !== 'read',
 )

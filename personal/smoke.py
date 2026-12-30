@@ -1,5 +1,7 @@
 """Optional browser regression. Run after building, with playwright and Chromium."""
 import os
+from urllib.parse import parse_qs, urlsplit
+from base64 import b64encode
 import secrets
 import shutil
 import socket
@@ -14,6 +16,9 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
     sock.close()
     password = secrets.token_hex(24)
     env = dict(PATH=os.environ["PATH"], RAJ_HOME=home, RAJ_PASSWORD=password, PORT=str(port))
+    env.update(GOOGLE_CLIENT_ID="offline", GOOGLE_CLIENT_SECRET="fixture",
+               RAJ_GOOGLE_KEY=b64encode(secrets.token_bytes(32)).decode(),
+               WORKSPACE_REDIRECT_URI=f"http://127.0.0.1:{port}/api/personal/workspace/callback")
     child = subprocess.Popen(["node", "dist/server.mjs"], env=env)
     try:
         with sync_playwright() as playwright:
@@ -37,6 +42,20 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
                 response = page.request.post(url+"/api/personal/"+path, data=data, headers={"X-RAJ":"1"})
                 assert response.status == expected, (path,response.status)
                 return response.json()
+
+            # Intercept consent locally. No Google traffic or real credentials.
+            page.locator("nav button").nth(12).click()
+            page.locator('select[name="gmail"]').select_option("read")
+            page.route("https://accounts.google.com/**", lambda route: route.fulfill(
+                content_type="text/html", body="<p>Offline consent</p>"))
+            page.get_by_text("Connect Google Account", exact=True).click()
+            page.get_by_text("Offline consent").wait_for()
+            auth = parse_qs(urlsplit(page.url).query)
+            assert auth["code_challenge_method"] == ["S256"]
+            assert "gmail.readonly" in auth["scope"][0] and "gmail.compose" not in auth["scope"][0]
+            page.goto(auth["redirect_uri"][0]+"?error=access_denied&state="+auth["state"][0])
+            page.get_by_text("Google Workspace MCP", exact=True).wait_for()
+            assert page.request.get(url+"/api/personal/state").json()["workspace"]["accounts"] == []
 
             # Exercise approval consumption without making an outbound form request.
             form = dict(url="https://example.org/draft",account="sample",fields={"city":"Surat"},

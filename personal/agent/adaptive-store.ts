@@ -1,3 +1,4 @@
+import { selection } from '../workspace/services.ts'
 import { prior } from './team.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Input, Personal } from '../runtime.ts'
@@ -22,6 +23,7 @@ export const limits = z.object({
 })
 export const scope = z
   .object({
+    workspace: selection.optional(),
     prior: z.string().uuid().optional(),
     plugins: z.array(z.string().uuid()).max(6).optional(),
     files: z.array(z.string().uuid()).max(5).default([]),

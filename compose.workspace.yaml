@@ -1,0 +1,21 @@
+services:
+  workspace-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.workspace
+    environment:
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_CLIENT_ID:?Set GOOGLE_CLIENT_ID}
+      FASTMCP_SERVER_AUTH_GOOGLE_JWT_SIGNING_KEY: ${WORKSPACE_SIGNING_KEY:?Set a separate random signing key}
+      GOOGLE_PSE_API_KEY: ${GOOGLE_PSE_API_KEY:-}
+      GOOGLE_PSE_ENGINE_ID: ${GOOGLE_PSE_ENGINE_ID:-}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',8000),3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 4

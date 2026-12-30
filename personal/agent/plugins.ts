@@ -41,8 +41,8 @@ function server(name: string) {
 function fingerprint(s: Spec) {
   return hash([s, s.tokenEnv ? process.env[s.tokenEnv] : null])
 }
-async function connection(s: Spec, signal: AbortSignal) {
-  const token = s.tokenEnv ? process.env[s.tokenEnv] : undefined
+export async function connection(s: Spec, signal: AbortSignal, bearer?: string, toolset?: string) {
+  const token = bearer ?? (s.tokenEnv ? process.env[s.tokenEnv] : undefined)
   if (s.tokenEnv && !token) throw Error('Missing plugin credential')
   let session = '',
     protocol = '2025-06-18'
@@ -51,6 +51,7 @@ async function connection(s: Spec, signal: AbortSignal) {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
     }
+    if (toolset) headers['X-MCP-Toolsets'] = toolset
     if (token) headers.Authorization = 'Bearer ' + token
     if (session) headers['Mcp-Session-Id'] = session
     if (s.kind === 'mcp' && body.method !== 'initialize') headers['MCP-Protocol-Version'] = protocol
@@ -78,7 +79,7 @@ async function connection(s: Spec, signal: AbortSignal) {
         const { done, value } = await reader.read()
         if (done) break
         size += value.length
-        if (size > 256000) throw Error('Plugin response too large')
+        if (size > (bearer ? 2000000 : 256000)) throw Error('Plugin response too large')
         text += decoder.decode(value, { stream: true })
         if (stream) {
           const frames = text.split(/\r?\n\r?\n/)

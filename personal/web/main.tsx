@@ -1,3 +1,4 @@
+import { Workspace, WorkspacePicker } from './workspace.tsx'
 import { Accounts, RouteReviews, UsageLink, ModelOptions, modelLabel, enabled } from './providers.tsx'
 import { History, JobControl, Plugins, Preview } from './v5.tsx'
 import { Inspector } from './adaptive.tsx'
@@ -97,6 +98,12 @@ function App() {
     }
   }
   useEffect(() => {
+    if (location.hash.startsWith('#workspace-')) {
+      go(12)
+      if (location.hash === '#workspace-failed')
+        err('Google connection incomplete. Check scopes, callback and consent.')
+      history.replaceState(null, '', '/')
+    }
     if (location.hash.startsWith('#chatgpt-')) {
       go(9)
       if (location.hash === '#chatgpt-connected')
@@ -141,7 +148,9 @@ function App() {
   const logo = (
     <div className="logo">
       <img src="/icon.svg" alt="" />
-      <span>1raj <small>super agents for CA, CMA, CS</small></span>
+      <span>
+        1raj <small>super agents for CA, CMA, CS</small>
+      </span>
     </div>
   )
   const notice = error && (
@@ -295,6 +304,7 @@ function App() {
               {button('×', () => branch(undefined))}
             </div>
           )}
+          <WorkspacePicker data={data} />
           {data.plugins
             .filter((g: R) => g.project === project.trim())
             .map((g: R) => (
@@ -434,6 +444,16 @@ function App() {
     scope: b.adaptive
       ? {
           prior: prior?.id,
+          workspace: b.wsAccount
+            ? {
+                id: b.wsAccount,
+                revision: b.wsRevision,
+                tools: Object.keys(b)
+                  .filter((k) => k.startsWith('ws-'))
+                  .map((k) => k.slice(3)),
+                workers: b.wsWorkers?.trim() ? b.wsWorkers.split(',').map(Number) : [],
+              }
+            : undefined,
           plugins: Object.keys(b)
             .filter((k) => k.startsWith('plugin-'))
             .map((k) => k.slice(7)),
@@ -881,6 +901,7 @@ function App() {
               ))}
             </details>
           )}
+          {page === 12 && <Workspace {...{ data, l, send }} />}
           {page === 12 && <Plugins {...{ data, l, send, open }} />}
           {page === 16 && <Inspector library {...{ data, l, send, open }} />}
           {page === 10 && (

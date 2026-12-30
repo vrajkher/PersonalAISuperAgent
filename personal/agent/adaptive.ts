@@ -1,3 +1,5 @@
+import { call as workspaceInput } from '../workspace/services.ts'
+import * as workspace from '../workspace/gateway.ts'
 import { assignmentNumber, prepareTeam } from '../providers/routing.ts'
 import { describe, chosen, pluginCall } from './plugins.ts'
 import { held, compact, post, message } from './team.ts'
@@ -191,7 +193,20 @@ async function operate(
     app.one("select 1 from tool_operation where task=? and status='unknown'", q.id)
   )
     return end('denied', 'Reconcile unknown outcome first')
-  if (entry.effect === 'remote') {
+  if (d.tool === 'workspace.call') {
+    const match = workspace.selected(app, q, worker).find((t) => t.tool === workspaceInput.parse(input).tool)
+    if (!match) return end('denied', 'Outside selected Workspace tools')
+    if (
+      match.mode === 'write' &&
+      app.one(
+        "select 1 from tool_operation where task=? and id<>? and tool='workspace.call' and (digest=? or status in ('unknown','rejected','expired','cancelled'))",
+        q.id,
+        id,
+        digest,
+      )
+    )
+      return end('denied', 'Check the previous Workspace receipt.')
+  } else if (entry.effect === 'remote') {
     if (
       !q.scope?.plugins?.includes(pluginCall.parse(input).grant) ||
       app.one(
@@ -212,7 +227,12 @@ async function operate(
       version: entry.version,
       input,
       account: q.google?.email,
-      destination: entry.effect === 'remote' ? describe(app, q, pluginCall.parse(input).grant) : undefined,
+      destination:
+        d.tool === 'workspace.call'
+          ? workspace.destination(app, q)
+          : entry.effect === 'remote'
+            ? describe(app, q, pluginCall.parse(input).grant)
+            : undefined,
       purpose: safePurpose(d.purpose),
     })
     app.run("update tool_operation set status='awaiting_approval',approval=? where id=?", ref, id)
@@ -271,6 +291,12 @@ async function operate(
       } catch (error) {
         if (error instanceof Error && error.message === 'Permission denied')
           return end('denied', 'Outside authorized resources')
+        if (
+          d.tool === 'workspace.call' &&
+          workspace.selected(app, q, worker).find((t) => t.tool === workspaceInput.parse(input).tool)
+            ?.mode === 'read'
+        )
+          return end('failed', 'Workspace read failed')
         if (entry.effect === 'remote') return end('unknown', 'Check the connector before trying again.')
         if (n + 1 < tries && !stop.aborted) {
           await delay(400)
@@ -363,6 +389,7 @@ async function worker(run: Run, r: Row, all: Row[]) {
                   inbox,
                   incoming,
                   tools,
+                  workspace: tools['workspace.call'] ? workspace.describe(app, q, r.id) : [],
                   connectors: tools['plugin.call'] ? chosen(app, q) : [],
                   dependencies: deps,
                   requestedDriveFolder: tools['drive.upload'] ? q.driveFolder : undefined,
@@ -476,6 +503,8 @@ export async function adaptive(app: Personal, q: Input, signal: AbortSignal) {
         )
         .filter((x) => Object.hasOwn(tools, x.tool))
   const context = {
+    workspace: workspace.describe(app, q),
+    workspaceWorkers: q.scope?.workspace?.workers,
     connectors: chosen(app, q),
     goal: q.prompt,
     projectPreferences: preferences(app, q)

@@ -1,3 +1,5 @@
+import { install as installWorkspace } from './workspace/accounts.ts'
+import { selected as workspaceSelection } from './workspace/gateway.ts'
 import { ChatAccounts, ProviderPause } from './providers/auth.ts'
 import {
   modelKey,
@@ -115,6 +117,7 @@ export class Personal {
     v4.install(this)
     installTeam(this)
     installRouting(this)
+    installWorkspace(this)
     this.run("update personal_approval set status='cancelled' where action='google' and status='approved'")
     this.engine = new Engine({
       repo: this.store,
@@ -192,6 +195,19 @@ export class Personal {
       )
         throw Error('Select Agent and enable the offline sandbox for ZIP projects')
 
+      if (input.scope?.workspace) {
+        if (
+          !input.adaptive ||
+          input.google ||
+          input.scope.writes ||
+          input.driveAccount ||
+          input.scope.plugins?.length ||
+          input.scope.prior
+        )
+          throw Error('Google Workspace requires a separate Adaptive task')
+        workspaceSelection(this, input)
+        input.private = true
+      }
       if (input.adaptive) {
         chosen(this, input)
         v4.admit(this, input)

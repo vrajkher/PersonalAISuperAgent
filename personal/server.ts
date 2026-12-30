@@ -1,3 +1,6 @@
+import * as ws from './workspace/gateway.ts'
+import * as accounts from './workspace/accounts.ts'
+import { saveProfile, getProfile } from './providers/routing.ts'
 import { checkRoute, modelKey, release, resolveRoute } from './providers/routing.ts'
 import { responses } from './providers/responses.ts'
 import { preview } from './agent/office.ts'
@@ -69,17 +72,16 @@ function state() {
     .map((r) => ({ ...r, input: JSON.parse(r.input), result: app.partial.get(r.id) ?? r.result }))
   return {
     tasks,
+    workspace: ws.state(app),
     chatAccounts: app.accounts.list(),
     taskProfiles: app.all(
       "select task,data from ai_profile where task in (select id from personal_schedule union select id from personal_approval where status='pending')",
     ),
-    holdsAI: app
-      .all("select * from ai_hold where reason!=''")
-      .map((h) => ({
-        ...h,
-        manager: resolveRoute(app, h.task, '', 'manager'),
-        review: resolveRoute(app, h.task, '', 'review'),
-      })),
+    holdsAI: app.all("select * from ai_hold where reason!=''").map((h) => ({
+      ...h,
+      manager: resolveRoute(app, h.task, '', 'manager'),
+      review: resolveRoute(app, h.task, '', 'review'),
+    })),
     teamModels: app.all(
       `select a.*,p.role,p.job,(select sum(charged) from personal_usage u where u.task=a.task and u.role='specialist:'||a.n) tokens from ai_assignment a left join agent_plan p on a.task=p.task and a.n=p.n where a.task in (select id from personal_task order by rowid desc limit 100) or a.task in (select task from ai_hold) order by a.n`,
     ),
@@ -164,6 +166,31 @@ const schedule = task.extend({
 let conversions = 0
 async function action(route: string, b: any) {
   switch (route) {
+    case 'workspace/status':
+      return ws.state(app)
+    case 'workspace/tools':
+    case 'workspace/accounts':
+      return ws.state(app).accounts
+    case 'workspace/activity':
+      return ws.state(app).activity
+    case 'workspace/disconnect':
+      return accounts.disconnect(app, uuid.parse(b.id))
+    case 'workspace/discover':
+      await ws.discover(app, uuid.parse(b.id))
+      break
+    case 'workspace/poll': {
+      if (b.remove) {
+        app.run('delete from ws_poll where id=?', uuid.parse(b.remove))
+        break
+      }
+      const spec = ws.pollSpec(app, b)
+      const id = randomUUID()
+      app.store.atomic(() => {
+        saveProfile(app, id, app.config)
+        app.run("insert into ws_poll values(?,?,?,'',0)", id, spec.id, JSON.stringify(spec))
+      })
+      return { id }
+    }
     case 'ai/resume':
       release(app, b)
       break
@@ -475,6 +502,27 @@ const server = createServer(async (req, res) => {
       })
       return res.end()
     }
+    if (req.method === 'GET' && route.startsWith('workspace/callback?')) {
+      let status = 'failed'
+      try {
+        const id = await accounts.finish(
+          app,
+          new URL(path, 'http://localhost').searchParams,
+          req.headers.cookie?.match(/(?:^|; *)ws_link=([0-9a-f-]+)/)?.[1] ?? '',
+          (s) => (sessions.get(s) ?? 0) > Date.now(),
+        )
+        status = 'connected'
+        void ws.discover(app, id).catch(() => app.log('workspace.discovery.failed', id))
+      } catch {
+        app.log('workspace.authorization.failed')
+      }
+      res.writeHead(303, {
+        Location: '/#workspace-' + status,
+        'Referrer-Policy': 'no-referrer',
+        'Set-Cookie': 'ws_link=; HttpOnly; SameSite=Lax; Path=/api/personal/workspace/callback; Max-Age=0',
+      })
+      return res.end()
+    }
     if (route !== 'login' && (sessions.get(session) ?? 0) <= Date.now())
       return json({ error: 'Sign in' }, 401)
     if (req.method === 'GET' && route.startsWith('integrations/google/callback?')) {
@@ -586,6 +634,17 @@ const server = createServer(async (req, res) => {
       sessions.delete(session)
       return json({ ok: true })
     }
+    if (route === 'workspace/connect' || route === 'workspace/permissions') {
+      const { proof, url } = accounts.begin(session, body)
+      res.setHeader(
+        'Set-Cookie',
+        'ws_link=' +
+          proof +
+          '; HttpOnly; SameSite=Lax; Path=/api/personal/workspace/callback; Max-Age=600' +
+          (env.COOKIE_SECURE === '1' ? '; Secure' : ''),
+      )
+      return json({ url })
+    }
     if (route === 'ai/connect') {
       const host = req.headers.host ?? ''
       if (!/^127[.]0[.]0[.]1:[0-9]{1,5}$/.test(host) || req.headers.origin !== 'http://' + host)
@@ -640,3 +699,11 @@ setInterval(() => {
 }, 750)
 
 setInterval(() => void snapshot(app).catch(() => app.log('backup.failed')), 60000)
+
+setInterval(
+  () =>
+    void ws
+      .poll(app, (raw: any) => app.submit(task.parse(raw), 'schedule', getProfile(app, raw.watch)))
+      .catch(() => app.log('workspace.poll.failed')),
+  60000,
+)
