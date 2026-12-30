@@ -1,5 +1,7 @@
 # RAJ Personal AI Super Agent V6
 
+[Google Workspace MCP setup · ગુજરાતી](docs/workspace.md)
+
 A private, single-owner assistant built on the DeepSeek Super-agent ticket engine. Personal mode works without Git, a repository or bot credentials. Use eligible ChatGPT plan models, DeepSeek, or a mix per assignment. DeepSeek agent steps use the restricted DeepSeek Harness (DSH). The original DeepSeek Harness plugin is available separately for repository work.
 
 **[V6 · Connect ChatGPT, choose sub-agent models and set up a VPS](docs/v6.md)** · **[ગુજરાતી સેટઅપ અને ઉપયોગ](docs/gujarati.md)** · [V5 setup, team and rollback](docs/v5.md) · [V4 Adaptive](docs/v4.md) · [V3 setup, Google and backups](docs/v3.md) · [Workers and tools](docs/v2.md) · [Run with Docker](#set-up-with-docker) · [Run without Docker](#start-locally) · [Operations and backups](docs/personal.md)

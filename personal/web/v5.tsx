@@ -11,6 +11,74 @@ export function Plugins({ data, l, send, open }: Props & { open: (n: number) => 
   const [server, selected] = useState('')
   return (
     <article className="stack">
+      {data.workspace?.length > 0 && (
+        <>
+          <h2>Google Workspace MCP</h2>
+          {data.workspace.map((a: Row) => (
+            <section key={a.slot}>
+              <h3>{a.slot === 'personal' ? l('Personal', 'વ્યક્તિગત') : l('Office', 'ઓફિસ')}</h3>
+              {a.email || a.locked ? (
+                <>
+                  <p>
+                    {a.email || l('Locked. Check encryption key.', 'કી તપાસો.')} · {a.services?.join(', ')} ·{' '}
+                    {a.write ? l('Read and write', 'વાંચન અને ફેરફાર') : l('Read only', 'ફક્ત વાંચન')}
+                  </p>
+                  <button
+                    onClick={() => {
+                      if (
+                        confirm(
+                          l(
+                            'Remove this local connection and invalidate grants?',
+                            'આ જોડાણ અને તેની મંજૂરીઓ દૂર કરવી છે?',
+                          ),
+                        )
+                      )
+                        void send('workspace/disconnect', { slot: a.slot }, () => {
+                          selected('')
+                          set([])
+                        })
+                    }}
+                  >
+                    {l('Disconnect', 'જોડાણ દૂર કરો')}
+                  </button>
+                </>
+              ) : (
+                <form
+                  className="stack"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const form = new FormData(e.currentTarget)
+                    const services = form.getAll('service')
+                    if (!services.length) return alert(l('Choose a service', 'સેવા પસંદ કરો'))
+                    void send(
+                      'workspace/connect',
+                      { slot: a.slot, services, write: form.has('write') },
+                      (r) => location.assign(r.url),
+                    )
+                  }}
+                >
+                  <div>
+                    {a.choices.map((name: string) => (
+                      <label key={name}>
+                        <input type="checkbox" name="service" value={name} />
+                        {name}{' '}
+                      </label>
+                    ))}
+                  </div>
+                  <label>
+                    <input type="checkbox" name="write" />{' '}
+                    {l(
+                      'Allow changes for selected services, subject to approval',
+                      'પસંદ કરેલી સેવાઓમાં મંજૂરી બાદ ફેરફાર કરવાની છૂટ',
+                    )}
+                  </label>
+                  <button type="submit">{l('Connect Google account', 'Google ખાતું જોડો')}</button>
+                </form>
+              )}
+            </section>
+          ))}
+        </>
+      )}
       <h2>{l('MCP and custom tools', 'MCP અને કસ્ટમ સાધનો')}</h2>
       <small>
         {l(

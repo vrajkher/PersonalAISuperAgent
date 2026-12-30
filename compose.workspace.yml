@@ -1,0 +1,20 @@
+services:
+  raj:
+    depends_on:
+      - workspace
+    environment:
+      RAJ_WORKSPACE_ORIGIN: ${RAJ_WORKSPACE_ORIGIN:?Set the public RAJ origin}
+      RAJ_GOOGLE_KEY: ${RAJ_GOOGLE_KEY:?Set a private base64 key}
+  workspace:
+    build: ./deploy/workspace
+    restart: unless-stopped
+    environment:
+      MCP_ENABLE_OAUTH21: "true"
+      EXTERNAL_OAUTH21_PROVIDER: "true"
+      WORKSPACE_MCP_HOST: "0.0.0.0"
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_CLIENT_ID:?Set Google client ID}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?Set Google client secret}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: none

@@ -14,6 +14,8 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
     sock.close()
     password = secrets.token_hex(24)
     env = dict(PATH=os.environ["PATH"], RAJ_HOME=home, RAJ_PASSWORD=password, PORT=str(port))
+    env.update(RAJ_WORKSPACE_ORIGIN="https://example.org", GOOGLE_CLIENT_ID="sample",
+               GOOGLE_CLIENT_SECRET="sample", RAJ_GOOGLE_KEY="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
     child = subprocess.Popen(["node", "dist/server.mjs"], env=env)
     try:
         with sync_playwright() as playwright:
@@ -33,6 +35,11 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
             page.locator('[name=password]').fill(password)
             page.get_by_text("Sign in").click()
             page.get_by_text("What are we working on?").wait_for()
+            page.locator("nav button").nth(12).click()
+            page.get_by_text("Google Workspace MCP", exact=True).wait_for()
+            assert page.get_by_text("Connect Google account", exact=True).count() == 2
+            assert page.locator('input[name=write]:checked').count() == 0
+            page.locator("nav button").nth(0).click()
             def action(path, data, expected=200):
                 response = page.request.post(url+"/api/personal/"+path, data=data, headers={"X-RAJ":"1"})
                 assert response.status == expected, (path,response.status)
