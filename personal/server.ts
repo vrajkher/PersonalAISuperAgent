@@ -1,3 +1,4 @@
+import { workspace, startWorkspace, finishWorkspace, disconnectWorkspace, callbackPath } from './workspace.ts'
 import { checkRoute, modelKey, release, resolveRoute } from './providers/routing.ts'
 import { responses } from './providers/responses.ts'
 import { preview } from './agent/office.ts'
@@ -84,7 +85,8 @@ function state() {
       `select a.*,p.role,p.job,(select sum(charged) from personal_usage u where u.task=a.task and u.role='specialist:'||a.n) tokens from ai_assignment a left join agent_plan p on a.task=p.task and a.n=p.n where a.task in (select id from personal_task order by rowid desc limit 100) or a.task in (select task from ai_hold) order by a.n`,
     ),
     adaptiveEnabled: adaptiveEnabled(),
-    connectors: endpoints().map(({ name, kind, url }) => ({ name, kind, url })),
+    workspace: workspace(app.home),
+    connectors: endpoints(app.home).map(({ name, kind, url }) => ({ name, kind, url })),
     plugins: grants(app).map(({ version, ...g }) => g),
     mail: app.all('select * from team_mail order by seq desc limit 200'),
     holds: app.all('select * from team_hold'),
@@ -226,7 +228,7 @@ async function action(route: string, b: any) {
       controlTeam(app, b)
       break
     case 'plugins/discover':
-      return discover(b.server)
+      return discover(b.server, app.home)
     case 'plugins/propose':
       return proposePlugin(app, b)
     case 'plugins/remove':
@@ -475,6 +477,29 @@ const server = createServer(async (req, res) => {
       })
       return res.end()
     }
+    const cookie =
+      '; HttpOnly; SameSite=Lax; Path=' + callbackPath + (env.COOKIE_SECURE === '1' ? '; Secure' : '')
+    if (req.method === 'GET' && path.startsWith(callbackPath + '?')) {
+      const proof = req.headers.cookie?.match(/(?:^|; *)raj_workspace=([a-zA-Z0-9_-]+)/)?.[1] ?? ''
+      let result = 'failed'
+      try {
+        await finishWorkspace(
+          app.home,
+          proof,
+          new URL(path, 'http://localhost').searchParams,
+          (id) => (sessions.get(id) ?? 0) > Date.now(),
+        )
+        result = 'connected'
+      } catch {
+        /* Never expose OAuth errors or authorization codes. */
+      }
+      res.writeHead(303, {
+        Location: '/#workspace-' + result,
+        'Referrer-Policy': 'no-referrer',
+        'Set-Cookie': 'raj_workspace=' + cookie + '; Max-Age=0',
+      })
+      return res.end()
+    }
     if (route !== 'login' && (sessions.get(session) ?? 0) <= Date.now())
       return json({ error: 'Sign in' }, 401)
     if (req.method === 'GET' && route.startsWith('integrations/google/callback?')) {
@@ -600,6 +625,15 @@ const server = createServer(async (req, res) => {
         'raj_link=' + proof + '; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=600',
       )
       return json({ url })
+    }
+    if (route === 'workspace/connect') {
+      const { proof, url } = startWorkspace(session, body)
+      res.setHeader('Set-Cookie', 'raj_workspace=' + proof + cookie + '; Max-Age=600')
+      return json({ url })
+    }
+    if (route === 'workspace/disconnect') {
+      disconnectWorkspace(app.home, body.slot)
+      return json({ ok: true })
     }
     if (route === 'integrations/google/connect') return json(connect(session))
     const reply = /^tasks\/([a-f0-9-]+)\/answer$/.exec(route)

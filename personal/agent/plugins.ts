@@ -1,3 +1,4 @@
+import { workspaceEndpoints, workspaceToken } from '../workspace.ts'
 // Operators define fixed endpoints. Owners approve project + tool grants. A grant
 // allows proposals only. Every invocation also requires an exact scope decision.
 import { z } from 'zod'
@@ -24,25 +25,30 @@ const spec = z
     tools: z.array(key).min(1).max(40),
   })
   .strict()
-type Spec = z.infer<typeof spec>
-export function endpoints() {
+type Spec = z.infer<typeof spec> & { account?: ReturnType<typeof workspaceEndpoints>[number]['account'] }
+export function endpoints(home?: string): Spec[] {
   const list = z
     .array(spec)
     .max(24)
     .parse(JSON.parse(process.env.RAJ_CONNECTORS || '[]'))
+  if (home) list.push(...workspaceEndpoints(home))
   if (new Set(list.map((s) => s.name)).size !== list.length) throw Error('Duplicate connector')
   return list
 }
-function server(name: string) {
-  const s = endpoints().find((x) => x.name === name)
+function server(name: string, home?: string) {
+  const s = endpoints(home).find((x) => x.name === name)
   if (!s) throw Error('Permission denied')
   return s
 }
 function fingerprint(s: Spec) {
   return hash([s, s.tokenEnv ? process.env[s.tokenEnv] : null])
 }
-async function connection(s: Spec, signal: AbortSignal) {
-  const token = s.tokenEnv ? process.env[s.tokenEnv] : undefined
+async function connection(s: Spec, signal: AbortSignal, home?: string) {
+  const token = s.account
+    ? await workspaceToken(home!, s.account)
+    : s.tokenEnv
+      ? process.env[s.tokenEnv]
+      : undefined
   if (s.tokenEnv && !token) throw Error('Missing plugin credential')
   let session = '',
     protocol = '2025-06-18'
@@ -119,13 +125,13 @@ async function connection(s: Spec, signal: AbortSignal) {
     protocol = init.protocolVersion
     await request({ jsonrpc: '2.0', method: 'notifications/initialized' }, true)
   }
-  return { request, rpc }
+  return { request, rpc, redact: (text: string) => (token ? text.replaceAll(token, '[redacted]') : text) }
 }
-export async function discover(name: string) {
-  const s = server(key.parse(name))
+export async function discover(name: string, home?: string) {
+  const s = server(key.parse(name), home)
   if (s.kind === 'json')
     return s.tools.map((name) => ({ name, description: 'JSON POST', inputSchema: { type: 'object' } }))
-  const { rpc } = await connection(s, AbortSignal.timeout(12000))
+  const { rpc } = await connection(s, AbortSignal.timeout(12000), home)
   const rows: Row[] = []
   let cursor: string | undefined
   for (let i = 0; i < 5; i++) {
@@ -134,7 +140,7 @@ export async function discover(name: string) {
       if (
         s.tools.includes(t.name) &&
         t.inputSchema?.type === 'object' &&
-        JSON.stringify(t.inputSchema).length <= 4000
+        JSON.stringify(t.inputSchema).length <= (s.account ? 10000 : 4000)
       )
         rows.push({
           name: t.name,
@@ -148,8 +154,8 @@ export async function discover(name: string) {
 }
 export async function proposePlugin(app: Personal, raw: unknown) {
   const b = z.object({ project, server: key, tool: key }).parse(raw)
-  const s = server(b.server)
-  const tool = (await discover(s.name)).find((t) => t.name === b.tool)
+  const s = server(b.server, app.home)
+  const tool = (await discover(s.name, app.home)).find((t) => t.name === b.tool)
   if (!tool || app.config.paused) throw Error('Unavailable plugin')
   return {
     id: app.approval('plugin', {
@@ -163,7 +169,7 @@ export async function proposePlugin(app: Personal, raw: unknown) {
   }
 }
 export function activatePlugin(app: Personal, p: Row) {
-  const s = server(p.server)
+  const s = server(p.server, app.home)
   if (app.config.paused || p.version !== fingerprint(s) || !s.tools.includes(p.tool.name))
     throw Error('Plugin changed')
   app.run('insert into plugin_grant values(?,?,?)', p.project, p.id, JSON.stringify(p))
@@ -172,7 +178,7 @@ export function grants(app: Personal) {
   return app
     .all('select digest from plugin_grant')
     .map((r) => JSON.parse(r.digest))
-    .filter((g) => endpoints().some((s) => s.name === g.server && fingerprint(s) === g.version))
+    .filter((g) => endpoints(app.home).some((s) => s.name === g.server && fingerprint(s) === g.version))
 }
 export function chosen(app: Personal, q: Input) {
   const ids = q.scope?.plugins ?? []
@@ -200,8 +206,10 @@ export async function invoke(
   b: z.infer<typeof pluginCall>,
 ) {
   const target = describe(app, q, b.grant)
-  const s = server(target.server)
-  const c = await connection(s, signal)
+  const s = server(target.server, app.home)
+  const c = await connection(s, signal, app.home)
+  if (s.account && b.args.user_google_email !== undefined && b.args.user_google_email !== s.account.email)
+    throw Error('Permission denied')
   describe(app, q, b.grant)
   if (
     app.config.paused ||
@@ -225,6 +233,5 @@ export async function invoke(
       : await c.request({ tool: target.tool, arguments: b.args })
   if (response?.isError) throw Error('Plugin failed')
   const output = JSON.stringify(response)
-  const token = s.tokenEnv && process.env[s.tokenEnv]
-  return (token ? output.replaceAll(token, '[redacted]') : output).slice(0, 16000)
+  return c.redact(output).slice(0, 16000)
 }

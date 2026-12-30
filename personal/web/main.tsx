@@ -97,6 +97,11 @@ function App() {
     }
   }
   useEffect(() => {
+    if (location.hash.startsWith('#workspace-')) {
+      go(12)
+      if (location.hash !== '#workspace-connected') err('Google connection failed. Check account, callback and consent.')
+      history.replaceState(null, '', '/')
+    }
     if (location.hash.startsWith('#chatgpt-')) {
       go(9)
       if (location.hash === '#chatgpt-connected')
